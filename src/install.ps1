@@ -59,7 +59,12 @@ if ($existing -contains $Distro) {
     New-Item -ItemType Directory -Force -Path $WslDir | Out-Null
     Write-Host "==> Импортирую '$Distro' в $WslDir из $WslImage..." -ForegroundColor Cyan
     wsl --import $Distro $WslDir $WslImage
-    if ($LASTEXITCODE -ne 0) { throw "Ошибка wsl --import" }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ""
+        Write-Host "[ПОДСКАЗКА] Если ошибка 0x80370102 — включите VirtualMachinePlatform + Intel VT-x/AMD SVM в BIOS и перезагрузите ПК." -ForegroundColor Yellow
+        Write-Host "[ПОДСКАЗКА] Если ошибка 0x80070422 — отключена служба WSLService. Нажмите «Проверка ПК -> Исправить автоматически»." -ForegroundColor Yellow
+        throw "Ошибка wsl --import (код $LASTEXITCODE)"
+    }
 }
 
 Write-Host "[STEP 1.2]"

@@ -34,6 +34,15 @@ wsl-claude/
     └── scripts/           # Linux-скрипты (provision.sh, render-singbox.py, claude-gate.sh)
 ```
 
+## Требования к ПК (автопроверка встроена в GUI)
+
+При старте приложение само проверяет готовность Windows (индикатор **«ПК: готов / проблемы»** вверху окна) и умеет починить всё одной кнопкой **«Исправить (Админ)»** (`src\fix-wsl-prereqs.ps1`):
+
+- **Windows 11** (сборка 22000+ для нативных окон Claude Desktop и Opera через WSLg) и 12–15 ГБ свободного места.
+- **Аппаратная виртуализация в BIOS/UEFI**: **Intel VT-x** (*Virtualization Technology*) или **AMD-V / SVM Mode** (включается в BIOS).
+- **Платформа виртуальной машины (`VirtualMachinePlatform`) + `Microsoft-Windows-Subsystem-Linux` + гипервизор (`bcdedit /set hypervisorlaunchtype auto`)** — работает и на **Windows 11 Home**, полноценный Hyper-V Manager не обязателен.
+- **WSL 2.x / 3.x + WSLg** (`wsl --update`, служба `WSLService` не отключена).
+
 ## Быстрый старт (Windows 11)
 
 1. Убедитесь, что WSL обновлён (`wsl --update`, рекомендуется **WSL 3.x**).

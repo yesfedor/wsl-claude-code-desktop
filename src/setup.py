@@ -31,6 +31,10 @@ import time
 import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+try:
+    import winreg
+except ImportError:
+    winreg = None  # type: ignore
 
 import pystray
 import webview
@@ -69,8 +73,8 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 DEFAULTS: dict[str, str] = {
     "WSL_DISTRO": "ubuntu-claude",
-    "WSL_DIR": r"D:\wsl\ubuntu-claude",
-    "WSL_IMAGE": r"D:\wsl\ubuntu-26.04-wsl-amd64.wsl",
+    "WSL_DIR": r"C:\wsl\ubuntu-claude",
+    "WSL_IMAGE": r"C:\wsl\ubuntu-24.04-wsl-amd64.rootfs.tar.gz",
     "WSL_USER": "ubuntu",
     "VPN_URI": "",
     "VPN_SERVER_IP": "",
@@ -292,7 +296,106 @@ def get_powershell_exe() -> str:
     return shutil.which("pwsh") or shutil.which("powershell") or "powershell"
 
 
-def check_wsl_info(distro_name: str) -> dict:
+def _read_service_start(name: str) -> int | None:
+    """Читает тип запуска службы Windows из реестра без прав админа (2=Auto, 3=Manual, 4=Disabled, None=нет)."""
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{name}") as k:
+            val, _ = winreg.QueryValueEx(k, "Start")
+            return int(val)
+    except Exception:
+        return None
+
+
+def check_system_prereqs(wsl_dir: str, wsl_ver_raw: str = "") -> list[dict[str, str]]:
+    """Быстрая (без прав админа) диагностика Windows 11, BIOS-виртуализации, Hyper-V/VMP, WSLg и диска."""
+    checks: list[dict[str, str]] = []
+    if sys.platform != "win32":
+        return checks
+
+    # 1. Версия Windows (для WSLg-окон нужна Windows 11 build >= 22000)
+    build = 0
+    if winreg is not None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as k:
+                build = int(winreg.QueryValueEx(k, "CurrentBuildNumber")[0])
+        except Exception:
+            pass
+    if build >= 22000:
+        checks.append({"id": "win", "title": f"Windows 11 (сборка {build})", "status": "ok", "detail": "Поддерживает WSL 2/3 и графические окна WSLg."})
+    elif build >= 19041:
+        checks.append({"id": "win", "title": f"Windows 10 (сборка {build})", "status": "warn", "detail": "WSL 2 работает, но окна Claude Desktop / Opera через WSLg полноценно поддерживаются только на Windows 11."})
+    else:
+        checks.append({"id": "win", "title": f"Устаревшая сборка Windows ({build or '?'})", "status": "err", "detail": "Для WSL 2/3 требуется Windows 11 (или минимум Windows 10 2004+)."})
+
+    # 2. Аппаратная виртуализация в BIOS (Intel VT-x / AMD SVM + SLAT)
+    k32 = ctypes.windll.kernel32
+    virt_fw = bool(k32.IsProcessorFeaturePresent(21))   # PF_VIRT_FIRMWARE_ENABLED
+    slat_ok = bool(k32.IsProcessorFeaturePresent(28))   # PF_SECOND_LEVEL_ADDRESS_TRANSLATION
+    if virt_fw and slat_ok:
+        checks.append({"id": "bios", "title": "Виртуализация CPU (BIOS VT-x / AMD-V + SLAT)", "status": "ok", "detail": "Аппаратная виртуализация включена и готова."})
+    elif virt_fw and not slat_ok:
+        checks.append({"id": "bios", "title": "Виртуализация CPU (нет SLAT / EPT)", "status": "warn", "detail": "VT-x/AMD-V включён, но не определена поддержка SLAT. На старых CPU WSL 2 может не запуститься."})
+    else:
+        checks.append({"id": "bios", "title": "Отключена виртуализация в BIOS/UEFI", "status": "err", "detail": "Перезагрузите ПК, зайдите в BIOS/UEFI (Del / F2) и включите Intel VT-x (Virtualization Technology) или AMD SVM (SVM Mode). Без этого WSL 2/3 не заработает."})
+
+    # 3. Платформа виртуальной машины (VirtualMachinePlatform / Hyper-V Host Compute)
+    vmc = _read_service_start("vmcompute")
+    hv = _read_service_start("HvHost")
+    if vmc is not None and vmc != 4:
+        checks.append({"id": "vmp", "title": "Платформа виртуальной машины (Hyper-V / VMP)", "status": "ok", "detail": "Служба vmcompute включена (полный Hyper-V на Windows Home не требуется)."})
+    elif vmc == 4 or hv == 4:
+        checks.append({"id": "vmp", "title": "Служба виртуализации (vmcompute) отключена", "status": "err", "detail": "Нажмите «Исправить автоматически (Админ)» ниже — скрипт включит VirtualMachinePlatform и гипервизор."})
+    else:
+        checks.append({"id": "vmp", "title": "Не включена «Платформа виртуальной машины»", "status": "err", "detail": "Компонент VirtualMachinePlatform (низкоуровневый Hyper-V для WSL 2/3) не установлен. Нажмите «Исправить автоматически (Админ)» и перезагрузите ПК."})
+
+    # 4. Служба WSL и состояние гипервизора (wsl --status + WSLService)
+    wsl_svc = _read_service_start("WSLService")
+    wsl_bin = shutil.which("wsl")
+    wsl_status_txt = ""
+    if wsl_bin:
+        try:
+            r = subprocess.run(["wsl", "--status"], capture_output=True, timeout=5, creationflags=CREATE_NO_WINDOW)
+            raw = r.stdout + b"\n" + r.stderr
+            wsl_status_txt = raw.decode("utf-16-le", errors="ignore").replace("\x00", "")
+            if not wsl_status_txt.strip():
+                wsl_status_txt = raw.decode("utf-8", errors="ignore")
+        except Exception:
+            pass
+    low_st = wsl_status_txt.lower()
+    if wsl_svc == 4 or "0x80070422" in low_st:
+        checks.append({"id": "wslsvc", "title": "Служба WSLService отключена (0x80070422)", "status": "err", "detail": "Служба WSL выключена в Windows. Нажмите «Исправить автоматически (Админ)»."})
+    elif not wsl_bin:
+        checks.append({"id": "wslsvc", "title": "WSL не установлен", "status": "err", "detail": "Нажмите «Исправить автоматически (Админ)» и перезагрузите ПК один раз."})
+    elif "0x80370102" in low_st or "virtual machine platform" in low_st or "платформ" in low_st and "виртуальн" in low_st:
+        checks.append({"id": "wslsvc", "title": "Гипервизор WSL не запущен (0x80370102)", "status": "err", "detail": "Включите VirtualMachinePlatform + bcdedit /set hypervisorlaunchtype auto (кнопка «Исправить автоматически») и проверьте VT-x/SVM в BIOS."})
+    elif wsl_ver_raw and "wslg" not in wsl_ver_raw.lower():
+        checks.append({"id": "wslsvc", "title": "Устаревший WSL (без WSLg)", "status": "warn", "detail": "Обновите WSL кнопкой «Исправить автоматически» (wsl --update), иначе окна Claude Desktop и Opera не откроются."})
+    else:
+        checks.append({"id": "wslsvc", "title": "WSL 2/3 и WSLg готовы", "status": "ok", "detail": "Служба WSL активна, графическая подсистема WSLg присутствует."})
+
+    # 5. Диск и свободное место под виртуальный диск Linux (минимум 10 ГБ)
+    try:
+        target = Path(wsl_dir or r"C:\wsl\ubuntu-claude")
+        drive_root = Path(target.anchor) if target.anchor else Path("C:\\")
+        if not drive_root.exists():
+            checks.append({"id": "disk", "title": f"Диск {drive_root} не найден на этом ПК", "status": "err", "detail": f"В настройках указан путь {target}, но диска {drive_root} нет. Выберите существующую папку (например C:\\wsl\\ubuntu-claude) в строке «Папка диска»."})
+        else:
+            free_gb = shutil.disk_usage(drive_root).free / (1024 ** 3)
+            if free_gb >= 12:
+                checks.append({"id": "disk", "title": f"Место на диске {drive_root} ({free_gb:.1f} ГБ свободно)", "status": "ok", "detail": "Достаточно места для Ubuntu, Opera и Claude Desktop."})
+            elif free_gb >= 6:
+                checks.append({"id": "disk", "title": f"Мало места на {drive_root} ({free_gb:.1f} ГБ)", "status": "warn", "detail": "Рекомендуется минимум 12–15 ГБ свободного места."})
+            else:
+                checks.append({"id": "disk", "title": f"Недостаточно места на {drive_root} ({free_gb:.1f} ГБ)", "status": "err", "detail": "Освободите минимум 10–15 ГБ или выберите другой диск в параметре «Папка диска»."})
+    except Exception:
+        pass
+
+    return checks
+
+
+def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
     if not shutil.which("wsl"):
         return {
             "wsl_ok": False,
@@ -300,11 +403,14 @@ def check_wsl_info(distro_name: str) -> dict:
             "distros": [],
             "running_distros": [],
             "vpn_service": "unknown",
+            "prereqs": check_system_prereqs(wsl_dir, ""),
         }
     ver = "WSL установлен"
+    ver_raw = ""
     try:
         r = subprocess.run(["wsl", "--version"], capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW)
         txt = r.stdout.decode("utf-16-le", errors="ignore").strip() or r.stdout.decode("utf-8", errors="ignore").strip()
+        ver_raw = txt
         first = next((ln.strip() for ln in txt.splitlines() if ln.strip()), "")
         if first:
             m = re.search(r"(\d+\.\d+\.\d+(?:\.\d+)?)", first)
@@ -348,6 +454,7 @@ def check_wsl_info(distro_name: str) -> dict:
         "distros": distros,
         "running_distros": running,
         "vpn_service": vpn_service,
+        "prereqs": check_system_prereqs(wsl_dir, ver_raw),
     }
 
 
@@ -399,6 +506,7 @@ class GuardBackend:
             "running_distros": [],
             "vpn_service": "checking",
             "wsl_checking": True,
+            "prereqs": [],
         }
         self._last_trace: dict | None = None
         self._xray_releases_cache: list[dict[str, str]] | None = None
@@ -455,6 +563,7 @@ class GuardBackend:
             "distros": self._sys_info["distros"],
             "running_distros": self._sys_info.get("running_distros", []),
             "vpn_service": self._sys_info.get("vpn_service", "unknown"),
+            "prereqs": self._sys_info.get("prereqs", []),
             "last_trace": self._last_trace,
             "env_exists": ENV_FILE.exists(),
             "image_exists": bool(img_path and Path(img_path).exists()),
@@ -469,14 +578,35 @@ class GuardBackend:
         return self._build_state_payload()
 
     def refresh_system_async(self) -> None:
-        """В фоне проверяет WSL, список дистрибутивов и статус sing-box, обновляя UI."""
+        """В фоне проверяет WSL, системные требования, дистрибутивы и статус sing-box."""
         def worker() -> None:
-            info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"))
+            info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"), self._cfg.get("WSL_DIR", ""))
             info["wsl_checking"] = False
             self._sys_info = info
             self._eval("_renderState", self._build_state_payload())
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def run_fix_prereqs(self) -> None:
+        """Запускает src\\fix-wsl-prereqs.ps1 с повышением прав (UAC) для автовключения WSL/Hyper-V/VMP."""
+        script = SRC_DIR / "fix-wsl-prereqs.ps1"
+        if not script.exists():
+            self._js_log("Скрипт src\\fix-wsl-prereqs.ps1 не найден.", "log-err")
+            return
+        ps = get_powershell_exe()
+        try:
+            subprocess.Popen(
+                [
+                    ps,
+                    "-NoProfile",
+                    "-Command",
+                    f"Start-Process -FilePath '{ps}' -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{script}\"'",
+                ],
+                creationflags=CREATE_NO_WINDOW,
+            )
+            self._js_log("Запущена авто-настройка WSL / VirtualMachinePlatform (подтвердите запрос UAC).", "log-info")
+        except Exception as e:
+            self._js_log(f"Не удалось запустить настройку от Администратора: {e}", "log-err")
 
     def copy_text(self, text: str) -> bool:
         ps = get_powershell_exe()
@@ -633,7 +763,7 @@ class GuardBackend:
                     self._js_log(f"Ошибка: {title} завершилось с кодом {rc}", "log-err")
 
                 if refresh_after:
-                    info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"))
+                    info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"), self._cfg.get("WSL_DIR", ""))
                     info["wsl_checking"] = False
                     self._sys_info = info
 
@@ -981,7 +1111,7 @@ class GuardBackend:
                         self._js_log(ln)
                 subprocess.run(["wsl", "--terminate", distro], creationflags=CREATE_NO_WINDOW, check=False)
                 self._last_trace = None
-                self._sys_info = check_wsl_info(distro)
+                self._sys_info = check_wsl_info(distro, self._cfg.get("WSL_DIR", ""))
                 self._sys_info["wsl_checking"] = False
                 summary = f"Данные очищены, machine-id перегенерирован, дистрибутив {distro} перезапущен."
                 self._js_log(summary, "log-ok")
