@@ -834,6 +834,8 @@ class GuardBackend:
             return "Команда запуска Claude Desktop выполнена."
         if kind == "opera":
             return "Окно Opera EN-US запущено внутри изолированного claude-vpn."
+        if kind == "cleanip":
+            return "В Opera EN-US открыт cleanip.io — проверьте чистоту IP, WebRTC и таймзону перед работой с Claude."
         return "Операция успешно завершена."
 
     def _sync_env_cmd(self, extra_bash: str) -> list[str]:
@@ -1045,30 +1047,115 @@ class GuardBackend:
             notify_done=True,
         )
 
+    def _launch_gui_app(self, title: str, cmd: list[str], kind: str) -> None:
+        """Запускает WSLg GUI-приложение (Claude Desktop / Opera / CleanIP) БЕЗ блокировки кнопок Guard.
+        Держит процесс wsl.exe живым, пока открыто окно приложения, иначе WSLg закрывает дочернее окно."""
+        def worker() -> None:
+            self._js_log(f"--- {title} ---", "log-info")
+            announced = False
+            found_trace: dict | None = None
+            last_err = ""
+            try:
+                sub_env = dict(os.environ)
+                sub_env["WSL_UTF8"] = "1"
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=str(ROOT_DIR),
+                    env=sub_env,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    line = ANSI_RE.sub("", raw_line).rstrip("\r\n")
+                    if not line:
+                        continue
+                    # Фильтруем безобидный шум Chromium/UPower, оставляя все важные строки
+                    if "org.freedesktop.UPower" in line or "partner_bookmarks" in line:
+                        continue
+                    self._js_log(line)
+
+                    m = GATE_OK_RE.search(line)
+                    if m:
+                        found_trace = {"ip": m.group(1), "loc": m.group(2), "colo": m.group(3) or ""}
+                        self._last_trace = found_trace
+                        self._sys_info["vpn_service"] = "active"
+                        if not announced:
+                            announced = True
+                            summary = self._build_completion_summary(kind, True, 0, found_trace, "")
+                            self._eval(
+                                "_onTaskEnd",
+                                {"ok": True, "code": 0, "title": title, "kind": kind, "summary": summary, "trace": found_trace},
+                            )
+                            self._eval("_renderState", self._build_state_payload())
+
+                    if "[GATE FAIL]" in line or "FATAL" in line:
+                        last_err = line
+
+                rc = proc.wait()
+                if rc != 0 and not announced:
+                    summary = last_err or f"Не удалось запустить (код {rc}). Подробности в журнале ниже."
+                    self._js_log(f"Ошибка: {title} (код {rc})", "log-err")
+                    self._eval(
+                        "_onTaskEnd",
+                        {"ok": False, "code": rc, "title": title, "kind": kind, "summary": summary, "trace": None},
+                    )
+            except Exception as e:
+                self._js_log(f"Ошибка запуска {title}: {e}", "log-err")
+                if not announced:
+                    self._eval(
+                        "_onTaskEnd",
+                        {"ok": False, "code": -1, "title": title, "kind": kind, "summary": str(e), "trace": None},
+                    )
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def run_desktop(self) -> None:
         ps = get_powershell_exe()
-        self._run_bg(
+        self._launch_gui_app(
             "Запуск Claude Desktop (WSLg)",
             [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SRC_DIR / "start-claude.ps1")],
             kind="desktop",
         )
 
-    def run_opera(self) -> None:
+    def run_opera(self, url: str = "") -> None:
         self._cfg = load_env(ENV_FILE)
-        self._run_bg(
-            "Запуск Opera EN-US внутри claude-vpn",
-            ["wsl", "-d", self._cfg["WSL_DISTRO"], "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "opera"],
-            kind="opera",
+        cmd = ["wsl", "-d", self._cfg["WSL_DISTRO"], "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "opera"]
+        if url:
+            cmd.append(url)
+        self._launch_gui_app(
+            "Проверка чистоты IP (cleanip.io в Opera)" if url else "Запуск Opera EN-US внутри claude-vpn",
+            cmd,
+            kind="cleanip" if url else "opera",
         )
+
+    def run_cleanip(self) -> None:
+        self.run_opera("https://cleanip.io/ru-RU")
 
     def run_bash(self) -> None:
         self._cfg = load_env(ENV_FILE)
         distro = self._cfg["WSL_DISTRO"]
+        wsl_args = ["wsl.exe", "-d", distro, "-u", "root", "--", "bash", "-c", "/usr/local/bin/claude-gate.sh shell || { echo; read -p 'Ошибка (Enter для выхода)...'; }"]
+        opened = False
         wt = shutil.which("wt")
         if wt:
-            subprocess.Popen([wt, "-d", str(ROOT_DIR), "wsl", "-d", distro, "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "shell"])
-        else:
-            subprocess.Popen(["wsl", "-d", distro, "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "shell"])
+            try:
+                subprocess.Popen([wt, "new-tab", "--title", f"WSL {distro}", "-d", str(ROOT_DIR), *wsl_args])
+                opened = True
+            except Exception:
+                opened = False
+        if not opened:
+            try:
+                new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+                subprocess.Popen(wsl_args, cwd=str(ROOT_DIR), creationflags=new_console)
+                opened = True
+            except Exception as e:
+                self._js_log(f"Не удалось открыть терминал: {e}", "log-err")
+                return
         self._js_log(f"Открыт терминал Zsh/Bash внутри {distro} / claude-vpn", "log-info")
 
     def run_status(self) -> None:
@@ -1157,6 +1244,7 @@ def build_tray_icon(backend: GuardBackend) -> pystray.Icon:
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Claude Desktop", lambda i, it: backend.run_desktop()),
         pystray.MenuItem("Opera EN-US", lambda i, it: backend.run_opera()),
+        pystray.MenuItem("Чистота IP (CleanIP)", lambda i, it: backend.run_cleanip()),
         pystray.MenuItem("Bash (claude-vpn)", lambda i, it: backend.run_bash()),
         pystray.MenuItem("Проверить статус VPN", _on_status),
         pystray.Menu.SEPARATOR,

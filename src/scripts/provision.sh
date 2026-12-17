@@ -200,7 +200,8 @@ EOF
 # Обёртка для запуска Opera строго на en-US, со своей D-Bus сессией и без всплывающего keyring
 cat > /usr/local/bin/opera-en << 'EOF'
 #!/usr/bin/env bash
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+unset DBUS_SESSION_BUS_ADDRESS
+if command -v dbus-run-session >/dev/null 2>&1; then
   exec dbus-run-session -- /usr/bin/opera --lang=en-US --password-store=basic "$@"
 fi
 exec /usr/bin/opera --lang=en-US --password-store=basic "$@"

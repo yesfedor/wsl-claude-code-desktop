@@ -866,6 +866,10 @@
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 8h2.2l1.6-4 2.4 8 1.6-4h3.2"/></svg>
       Статус VPN
     </button>
+    <button id="btn-cleanip" title="Рекомендуется проверить перед запуском Claude: откроет cleanip.io в изолированной Opera для проверки IP, WebRTC, DNS и часового пояса" onclick="runCleanIp()">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 3 4v4c0 3.2 2.2 5.4 5 6 2.8-.6 5-2.8 5-6V4L8 2Z"/><path d="M5.7 8.1 7.2 9.6 10.4 6.4"/></svg>
+      CleanIP
+    </button>
 
     <div class="cmd-sep"></div>
 
@@ -1128,6 +1132,7 @@ window._onTaskEnd = function(res) {
   acts.innerHTML = '';
   if (res.ok && res.kind === 'install') {
     acts.innerHTML = `
+      <button class="sm" onclick="runCleanIp()">Проверить CleanIP</button>
       <button class="accent sm" onclick="runDesktop()">Запустить Claude</button>
       <button class="sm" onclick="runOpera()">Открыть Opera</button>
     `;
@@ -1210,6 +1215,7 @@ function renderState(st) {
   const bOpera = document.getElementById('btn-opera');
   const bBash = document.getElementById('btn-bash');
   const bStatus = document.getElementById('btn-status');
+  const bClean = document.getElementById('btn-cleanip');
   const bInst = document.getElementById('btn-install');
   const lblInst = document.getElementById('lbl-install');
   const icoInst = document.getElementById('ico-install');
@@ -1234,10 +1240,16 @@ function renderState(st) {
   // Блокируем кнопки во время операции или если дистрибутив ещё не установлен
   const busy = !!st.busy;
   bInst.disabled = busy;
-  for (const el of [bDesk, bOpera, bBash, bStatus]) {
+  for (const el of [bDesk, bOpera, bBash, bStatus, bClean]) {
     if (!el) continue;
     el.disabled = busy || notReady;
-    el.title = notReady ? 'Сначала нажмите «Установить»' : '';
+    if (notReady) {
+      el.title = 'Сначала нажмите «Установить»';
+    } else if (el === bClean) {
+      el.title = 'Рекомендуется проверить перед запуском Claude: откроет cleanip.io в изолированной Opera для проверки IP, WebRTC, DNS и часового пояса';
+    } else {
+      el.title = '';
+    }
   }
 
   // Тумблеры
@@ -1651,7 +1663,8 @@ async function doReset(withOpera) {
 
 async function runInstall() { await window.pywebview.api.run_install(); }
 async function runDesktop() { await window.pywebview.api.run_desktop(); }
-async function runOpera()   { await window.pywebview.api.run_opera(); }
+async function runOpera()   { await window.pywebview.api.run_opera(''); }
+async function runCleanIp() { await window.pywebview.api.run_cleanip(); }
 async function runBash()    { await window.pywebview.api.run_bash(); }
 async function runStatus()  { await window.pywebview.api.run_status(); }
 

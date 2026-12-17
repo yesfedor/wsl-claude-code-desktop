@@ -229,6 +229,7 @@ exec_in_netns() {
   fi
 
   exec ip netns exec "$NS" sudo -u "$WSL_USER" env \
+    -u DBUS_SESSION_BUS_ADDRESS \
     HOME="$user_home" \
     USER="$WSL_USER" \
     TZ="$active_tz" \
@@ -243,59 +244,22 @@ exec_in_netns() {
     "$@"
 }
 
-spawn_detached_in_netns() {
-  local log_file="$1"
-  shift
-  local user_home user_uid xdg_rt active_tz disp wdisp pulse
-  user_home="$(getent passwd "$WSL_USER" | cut -d: -f6)"
-  active_tz="$TIMEZONE"
-  if [ -f "$TZ_RUNTIME_FILE" ]; then
-    active_tz="$(cat "$TZ_RUNTIME_FILE")"
-  elif [ "$active_tz" = "auto" ] || [ -z "$active_tz" ]; then
-    active_tz="$(cat /etc/timezone 2>/dev/null || echo America/New_York)"
-  fi
-  disp="${DISPLAY:-:0}"
-  wdisp="${WAYLAND_DISPLAY:-wayland-0}"
-  pulse="${PULSE_SERVER:-unix:/mnt/wslg/PulseServer}"
-  user_uid="$(id -u "$WSL_USER")"
-  xdg_rt="/run/user/${user_uid}"
-  if [ ! -d "$xdg_rt" ]; then
-    mkdir -p "$xdg_rt"
-    chown "${WSL_USER}:${WSL_USER}" "$xdg_rt"
-    chmod 700 "$xdg_rt"
-  fi
-  if [ -S "/mnt/wslg/runtime-dir/${wdisp}" ] && [ ! -e "${xdg_rt}/${wdisp}" ]; then
-    ln -sf "/mnt/wslg/runtime-dir/${wdisp}" "${xdg_rt}/${wdisp}"
-  fi
-
-  nohup ip netns exec "$NS" sudo -u "$WSL_USER" env \
-    HOME="$user_home" \
-    USER="$WSL_USER" \
-    TZ="$active_tz" \
-    LANG="$LOCALE" \
-    LC_ALL="$LOCALE" \
-    LANGUAGE="en_US:en" \
-    DISPLAY="$disp" \
-    WAYLAND_DISPLAY="$wdisp" \
-    XDG_RUNTIME_DIR="$xdg_rt" \
-    PULSE_SERVER="$pulse" \
-    BROWSER="/usr/local/bin/opera-en" \
-    "$@" </dev/null >"$log_file" 2>&1 &
-  sleep 0.6
-}
-
 cmd_desktop() {
   ensure_vpn_started
   cmd_verify_netns
-  echo "==> Запускаю Claude Desktop внутри $NS (фоновый запуск, окно откроется через 2-3 сек)..."
-  spawn_detached_in_netns /tmp/claude-desktop.log dbus-run-session -- claude-desktop --password-store=basic
+  echo "==> Запускаю Claude Desktop внутри $NS..."
+  exec_in_netns dbus-run-session -- claude-desktop --password-store=basic
 }
 
 cmd_opera() {
   ensure_vpn_started
   cmd_verify_netns
-  echo "==> Запускаю Opera EN-US внутри $NS (фоновый запуск, окно откроется через 2-3 сек)..."
-  spawn_detached_in_netns /tmp/opera-en.log /usr/local/bin/opera-en
+  if [ $# -gt 0 ]; then
+    echo "==> Запускаю Opera EN-US внутри $NS ($*)..."
+  else
+    echo "==> Запускаю Opera EN-US внутри $NS..."
+  fi
+  exec_in_netns /usr/local/bin/opera-en "$@"
 }
 
 cmd_shell() {
@@ -456,7 +420,7 @@ case "${1:-}" in
   bypass-host-tun) cmd_bypass_host_tun ;;
   verify-netns)    cmd_verify_netns ;;
   desktop)         cmd_desktop ;;
-  opera)           cmd_opera ;;
+  opera)           shift; cmd_opera "$@" ;;
   shell)           cmd_shell ;;
   run)             shift; cmd_run "$@" ;;
   status)          cmd_status ;;
