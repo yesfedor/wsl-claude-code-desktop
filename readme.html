@@ -317,6 +317,45 @@
   a { color: var(--info); text-decoration: none; }
   a:hover { text-decoration: underline; }
 
+  .hero-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+  .btn-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    text-decoration: none;
+    transition: background 0.1s;
+  }
+  .btn-link:hover {
+    background: #383838;
+    text-decoration: none;
+  }
+  .btn-link.primary {
+    background: var(--accent);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+  .btn-link.primary:hover {
+    background: var(--accent-hover);
+  }
+  .btn-link svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
   footer {
     text-align: center;
     color: var(--text-ter);
@@ -334,6 +373,16 @@
     <div>
       <h1>WSL Claude Guard — простая инструкция</h1>
       <p>Изолированный запуск <b>Claude Desktop</b> и английской <b>Opera</b> на Windows 11. Весь трафик идёт строго через ваш VPN, реальный IP и часовой пояс не утекают, а если VPN упадёт — интернет внутри просто отключится.</p>
+      <div class="hero-actions">
+        <a class="btn-link primary" href="https://github.com/yesfedor/wsl-claude-code-desktop/archive/refs/heads/main.zip" target="_blank" rel="noreferrer">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5M5 7.5 8 10.5 11 7.5M3 13h10"/></svg>
+          Скачать ZIP
+        </a>
+        <a class="btn-link" href="https://github.com/yesfedor/wsl-claude-code-desktop" target="_blank" rel="noreferrer">
+          <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.32.06.44-.14.44-.31v-1.1c-1.8.39-2.18-.87-2.18-.87-.3-.75-.72-.95-.72-.95-.59-.4.04-.4.04-.4.65.05 1 .67 1 .67.58 1 1.52.71 1.9.54.06-.42.22-.71.4-.87-1.44-.16-2.95-.72-2.95-3.2 0-.71.25-1.29.67-1.74-.07-.16-.29-.82.06-1.71 0 0 .55-.18 1.79.66a6.2 6.2 0 0 1 3.26 0c1.24-.84 1.79-.66 1.79-.66.35.89.13 1.55.06 1.71.42.45.67 1.03.67 1.74 0 2.49-1.52 3.04-2.96 3.2.23.2.44.6.44 1.2v1.78c0 .17.12.37.45.31A6.5 6.5 0 0 0 8 1.5Z"/></svg>
+          GitHub (исходный код)
+        </a>
+      </div>
     </div>
   </header>
 
