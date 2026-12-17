@@ -765,6 +765,117 @@
     color: var(--text-sec);
     line-height: 1.6;
   }
+
+  /* Карточка первичной подготовки (показывается вместо кучи кнопок, пока WSL не установлен) */
+  .setup-card {
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    flex-shrink: 0;
+  }
+  .setup-card.show { display: flex; }
+  .setup-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .setup-head h2 {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .setup-sub {
+    font-size: 12px;
+    color: var(--text-sec);
+    margin-top: 2px;
+  }
+  .setup-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .setup-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 9px 12px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid var(--border);
+  }
+  .setup-row.current {
+    background: rgba(217, 119, 87, 0.08);
+    border-color: rgba(217, 119, 87, 0.36);
+  }
+  .setup-row.done {
+    background: rgba(108, 203, 95, 0.06);
+    border-color: rgba(108, 203, 95, 0.22);
+  }
+  .setup-row.err {
+    background: var(--err-bg);
+    border-color: var(--err-border);
+  }
+  .setup-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-sec);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .setup-row.current .setup-num { border-color: var(--accent); color: var(--accent); }
+  .setup-row.done .setup-num { background: var(--ok); border-color: var(--ok); color: #111; }
+  .setup-row.err .setup-num { border-color: var(--err); color: var(--err); }
+  .setup-info { flex: 1; min-width: 0; }
+  .setup-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .setup-desc { font-size: 12px; color: var(--text-sec); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .setup-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+  /* Win11 MenuFlyout («Ещё») */
+  .menu-wrap { position: relative; margin-left: auto; }
+  .flyout {
+    position: fixed;
+    min-width: 205px;
+    background: #2c2c2c;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 4px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 90;
+  }
+  .flyout.open { display: flex; }
+  .flyout button {
+    width: 100%;
+    justify-content: flex-start;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    height: 31px;
+    padding: 0 10px;
+    font-weight: 400;
+  }
+  .flyout button:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: transparent;
+  }
+  .flyout-sep {
+    height: 1px;
+    background: var(--border);
+    margin: 3px 6px;
+  }
   .chip.clickable:hover { background: var(--ctrl-hover); border-color: var(--border-strong); color: var(--text); }
   .prereq-list { display: flex; flex-direction: column; gap: 7px; }
   .prereq-item {
@@ -871,8 +982,19 @@
     </div>
   </div>
 
-  <!-- Single-Row Win11 Command Bar -->
-  <div class="cmdbar">
+  <!-- First-Time Setup Card (пошаговая подготовка «за ручку», пока дистрибутив ещё не установлен) -->
+  <div id="setup-card" class="setup-card">
+    <div class="setup-head">
+      <div>
+        <h2>Первая настройка за 4 шага</h2>
+        <div class="setup-sub">Выполните пункты по порядку — после установки здесь откроется обычная панель запуска.</div>
+      </div>
+    </div>
+    <div id="setup-steps" class="setup-steps"></div>
+  </div>
+
+  <!-- Single-Row Win11 Command Bar (очищенная панель для ежедневной работы) -->
+  <div id="main-cmdbar" class="cmdbar">
     <button id="btn-desktop" class="accent" onclick="runDesktop()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round"/></svg>
       Claude Desktop
@@ -881,6 +1003,10 @@
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.8"/><ellipse cx="8" cy="8" rx="2.4" ry="5.5"/></svg>
       Opera EN-US
     </button>
+    <button id="btn-cleanip" title="Рекомендуется проверить перед запуском Claude: откроет cleanip.io в изолированной Opera для проверки IP, WebRTC, DNS и часового пояса" onclick="runCleanIp()">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 3 4v4c0 3.2 2.2 5.4 5 6 2.8-.6 5-2.8 5-6V4L8 2Z"/><path d="M5.7 8.1 7.2 9.6 10.4 6.4"/></svg>
+      CleanIP
+    </button>
     <button id="btn-bash" onclick="runBash()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6.5 8 3 11.5M8 11.5h5"/></svg>
       Zsh / Bash
@@ -888,40 +1014,45 @@
 
     <div class="cmd-sep"></div>
 
-    <button id="btn-install" onclick="runInstall()">
-      <svg id="ico-install" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5M5 7.5 8 10.5 11 7.5M3 13h10"/></svg>
-      <span id="lbl-install">Установить</span>
-    </button>
-    <button id="btn-status" onclick="runStatus()">
+    <button id="btn-status" class="subtle" onclick="runStatus()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 8h2.2l1.6-4 2.4 8 1.6-4h3.2"/></svg>
       Статус VPN
     </button>
-    <button id="btn-cleanip" title="Рекомендуется проверить перед запуском Claude: откроет cleanip.io в изолированной Opera для проверки IP, WebRTC, DNS и часового пояса" onclick="runCleanIp()">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 3 4v4c0 3.2 2.2 5.4 5 6 2.8-.6 5-2.8 5-6V4L8 2Z"/><path d="M5.7 8.1 7.2 9.6 10.4 6.4"/></svg>
-      CleanIP
-    </button>
-
-    <div class="cmd-sep"></div>
-
     <button class="subtle" onclick="openVpnModal()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.5" cy="8" r="2.7"/><path d="M8.2 8h5.3M11.5 8v2.2"/></svg>
       VPN
     </button>
-    <button class="subtle" onclick="openDnsModal()">
+
+    <div class="menu-wrap">
+      <button id="btn-more" class="subtle" onclick="toggleMoreMenu(event)">
+        <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
+        Ещё
+      </button>
+    </div>
+  </div>
+
+  <!-- Flyout-меню «Ещё» (редкие настройки вынесены из основной панели) -->
+  <div id="more-flyout" class="flyout">
+    <button onclick="closeMoreMenu(); openDnsModal()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M2.8 8h10.4M8 2.5c1.8 1.6 1.8 9.4 0 11M8 2.5c-1.8 1.6-1.8 9.4 0 11"/></svg>
-      DNS
+      Настроить DNS
     </button>
-    <button class="subtle" onclick="openPortsModal()">
+    <button onclick="closeMoreMenu(); openPortsModal()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 3v4M11 3v4M3.5 7h9v1.5a4.5 4.5 0 0 1-9 0V7ZM8 13v1.5"/></svg>
-      Порты
+      Проброс портов
     </button>
-    <button class="subtle" onclick="openShortcutsModal()">
+    <button onclick="closeMoreMenu(); openShortcutsModal()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5 9.5 6.5M5 7.5 3.8 8.7a2.5 2.5 0 0 0 3.5 3.5L8.5 11M11 8.5l1.2-1.2a2.5 2.5 0 0 0-3.5-3.5L7.5 5"/></svg>
-      Ярлыки
+      Создать ярлыки (.lnk)
     </button>
-    <button class="subtle danger-text" onclick="openResetModal()">
+    <button id="btn-install" onclick="closeMoreMenu(); runInstall()">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
+      Обновить среду Ubuntu
+    </button>
+    <div class="flyout-sep"></div>
+    <button class="danger-text" onclick="closeMoreMenu(); openResetModal()">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>
-      Сброс ID
+      Сброс .claude и ID
     </button>
   </div>
 
@@ -1001,12 +1132,33 @@ document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
 });
 
-// Закрытие диалога по Escape
+// Закрытие диалога и меню по Escape / клику снаружи
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && document.getElementById('backdrop').classList.contains('open')) {
-    closeModal();
+  if (e.key === 'Escape') {
+    closeMoreMenu();
+    if (document.getElementById('backdrop').classList.contains('open')) closeModal();
   }
 });
+document.addEventListener('click', (e) => {
+  const fly = document.getElementById('more-flyout');
+  if (fly && fly.classList.contains('open') && !e.target.closest('#more-flyout') && !e.target.closest('#btn-more')) {
+    closeMoreMenu();
+  }
+});
+
+function toggleMoreMenu(e) {
+  e.stopPropagation();
+  const fly = document.getElementById('more-flyout');
+  if (fly.classList.contains('open')) { closeMoreMenu(); return; }
+  const rect = document.getElementById('btn-more').getBoundingClientRect();
+  fly.style.top = (rect.bottom + 5) + 'px';
+  fly.style.right = Math.max(10, window.innerWidth - rect.right) + 'px';
+  fly.classList.add('open');
+}
+function closeMoreMenu() {
+  const fly = document.getElementById('more-flyout');
+  if (fly) fly.classList.remove('open');
+}
 
 function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -1098,6 +1250,7 @@ window._onTaskStart = function(info) {
 
   const banner = document.getElementById('task-banner');
   banner.className = 'banner info show';
+  document.getElementById('setup-card').classList.remove('show');
   document.getElementById('tb-title').textContent = info.title || 'Выполняется операция…';
   if (TASK_STEPS.length) {
     const first = TASK_STEPS[0];
@@ -1240,46 +1393,112 @@ function renderState(st) {
     cVpn.innerHTML = `<span class="dot"></span>VPN: ожидание`;
   }
 
-  // Адаптируем кнопки под состояние дистрибутива (установлен vs ещё нет)
+  // Режим окна: «Первая настройка (4 шага)» vs «Обычная панель запуска»
+  const notReady = !st.wsl_checking && !exists;
+  const busy = !!st.busy;
+  const setupCard = document.getElementById('setup-card');
+  const mainBar = document.getElementById('main-cmdbar');
+
+  if (notReady) {
+    // В режиме первой настройки прячем 10 лишних кнопок и показываем спокойный чеклист из 4 шагов
+    mainBar.style.display = 'none';
+    pBanner.classList.remove('show'); // ошибки ПК уже показаны в Шаге 1 чеклиста
+    setupCard.classList.toggle('show', !TASK_ACTIVE);
+
+    // Чтобы не пугать новичка 16 техническими строками, сворачиваем доп. параметры при первом открытии
+    if (!window._autoCollapsedSetup) {
+      window._autoCollapsedSetup = true;
+      setExpanderCollapsed(true);
+    }
+
+    const pcOk = pErrs.length === 0;
+    const vpnVal = st.cfg.VPN_URI || '';
+    const vpnOk = Boolean(vpnVal && !vpnVal.includes('REPLACE_'));
+    const imgOk = !!st.image_exists;
+    const canInstall = pcOk && vpnOk && imgOk && !busy;
+
+    const firstUnfinished = !pcOk ? 1 : (!vpnOk ? 2 : (!imgOk ? 3 : 4));
+
+    const pcDesc = pcOk
+      ? `Windows 11, виртуализация и ${st.wsl_ver || 'WSL'} готовы.`
+      : pErrs.map(x => x.title).join(' · ');
+    const vpnDesc = vpnOk
+      ? `${st.masked_uri}` + (st.cfg.EXPECTED_IP ? ` · ожидаем ${st.cfg.EXPECTED_IP} (${st.cfg.EXPECTED_LOC || 'any'})` : ` · страна ${st.cfg.EXPECTED_LOC || 'US'}`)
+      : 'Вставьте ссылку vless:// или hysteria2:// и ожидаемый IP с claude.ai/cdn-cgi/trace.';
+    const imgDesc = imgOk
+      ? `Готов файл: ${st.cfg.WSL_IMAGE}`
+      : 'Нажмите «Скачать 24.04» — официальный образ Ubuntu загрузится автоматически (~400 МБ).';
+
+    const missing = [];
+    if (!pcOk) missing.push('готовности Windows');
+    if (!vpnOk) missing.push('VPN-ссылки');
+    if (!imgOk) missing.push('образа Ubuntu');
+    const instDesc = canInstall
+      ? `Всё готово! Создастся изолированная среда ${distro} (~3–5 минут).`
+      : `Станет доступно после настройки: ${missing.join(', ')}.`;
+
+    document.getElementById('setup-steps').innerHTML = `
+      <div class="setup-row ${pcOk ? 'done' : 'err'}">
+        <span class="setup-num">${pcOk ? '✓' : '1'}</span>
+        <div class="setup-info">
+          <div class="setup-title">1. Компоненты Windows (WSL и виртуализация)</div>
+          <div class="setup-desc" title="${esc(pcDesc)}">${esc(pcDesc)}</div>
+        </div>
+        <div class="setup-acts">
+          ${pcOk ? '' : `<button class="sm" onclick="openPrereqsModal()">Подробнее</button><button class="accent sm" onclick="runFixPrereqs()">Исправить (Админ)</button>`}
+        </div>
+      </div>
+
+      <div class="setup-row ${vpnOk ? 'done' : (firstUnfinished === 2 ? 'current' : '')}">
+        <span class="setup-num">${vpnOk ? '✓' : '2'}</span>
+        <div class="setup-info">
+          <div class="setup-title">2. VPN-подключение и ожидаемый IP</div>
+          <div class="setup-desc" title="${esc(vpnDesc)}">${esc(vpnDesc)}</div>
+        </div>
+        <div class="setup-acts">
+          <button class="${!vpnOk && firstUnfinished === 2 ? 'accent' : ''} sm" onclick="openVpnModal()">${vpnOk ? 'Изменить' : 'Настроить VPN'}</button>
+        </div>
+      </div>
+
+      <div class="setup-row ${imgOk ? 'done' : (firstUnfinished === 3 ? 'current' : '')}">
+        <span class="setup-num">${imgOk ? '✓' : '3'}</span>
+        <div class="setup-info">
+          <div class="setup-title">3. Образ Ubuntu для WSL</div>
+          <div class="setup-desc" title="${esc(imgDesc)}">${esc(imgDesc)}</div>
+        </div>
+        <div class="setup-acts">
+          <button class="sm" ${busy ? 'disabled' : ''} onclick="pickImage()">Выбрать…</button>
+          <button class="${!imgOk && firstUnfinished === 3 ? 'accent' : ''} sm" ${busy ? 'disabled' : ''} onclick="downloadUbuntu()">${imgOk ? 'Перекачать 24.04' : 'Скачать 24.04'}</button>
+        </div>
+      </div>
+
+      <div class="setup-row ${canInstall ? 'current' : ''}">
+        <span class="setup-num">4</span>
+        <div class="setup-info">
+          <div class="setup-title">4. Установка ${esc(distro)}</div>
+          <div class="setup-desc">${esc(instDesc)}</div>
+        </div>
+        <div class="setup-acts">
+          <button class="${canInstall ? 'accent' : ''}" ${canInstall ? '' : 'disabled'} onclick="runInstall()">Установить</button>
+        </div>
+      </div>
+    `;
+  } else {
+    setupCard.classList.remove('show');
+    mainBar.style.display = 'flex';
+  }
+
+  // Блокируем кнопки во время фоновой операции
   const bDesk = document.getElementById('btn-desktop');
   const bOpera = document.getElementById('btn-opera');
   const bBash = document.getElementById('btn-bash');
   const bStatus = document.getElementById('btn-status');
   const bClean = document.getElementById('btn-cleanip');
   const bInst = document.getElementById('btn-install');
-  const lblInst = document.getElementById('lbl-install');
-  const icoInst = document.getElementById('ico-install');
-
-  const notReady = !st.wsl_checking && !exists;
-  if (notReady) {
-    bDesk.classList.remove('accent');
-    bInst.classList.add('accent');
-    bInst.classList.remove('subtle');
-    lblInst.textContent = 'Установить';
-    bInst.title = 'Создать и настроить изолированный дистрибутив WSL с нуля';
-    icoInst.innerHTML = '<path d="M8 2.5v7.5M5 7.5 8 10.5 11 7.5M3 13h10"/>';
-  } else {
-    bDesk.classList.add('accent');
-    bInst.classList.remove('accent');
-    bInst.classList.add('subtle');
-    lblInst.textContent = 'Обновить';
-    bInst.title = 'Обновить скрипты, сервисы и пакеты внутри дистрибутива (данные сохранятся)';
-    icoInst.innerHTML = '<path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/>';
-  }
-
-  // Блокируем кнопки во время операции или если дистрибутив ещё не установлен
-  const busy = !!st.busy;
-  bInst.disabled = busy;
+  if (bInst) bInst.disabled = busy;
   for (const el of [bDesk, bOpera, bBash, bStatus, bClean]) {
     if (!el) continue;
-    el.disabled = busy || notReady;
-    if (notReady) {
-      el.title = 'Сначала нажмите «Установить»';
-    } else if (el === bClean) {
-      el.title = 'Рекомендуется проверить перед запуском Claude: откроет cleanip.io в изолированной Opera для проверки IP, WebRTC, DNS и часового пояса';
-    } else {
-      el.title = '';
-    }
+    el.disabled = busy || st.wsl_checking;
   }
 
   // Тумблеры

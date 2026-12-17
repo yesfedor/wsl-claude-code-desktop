@@ -813,11 +813,13 @@ class GuardBackend:
                     if not script.exists():
                         raise RuntimeError("Не найден src\\update-rebuild.ps1 — запустите build.bat вручную.")
                     flags = CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+                    clean_env = {k: v for k, v in os.environ.items() if k != "_MEIPASS2" and not k.startswith("_PYI_")}
                     subprocess.Popen(
                         [get_powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ParentPid", str(os.getpid())],
                         creationflags=flags,
                         close_fds=True,
                         cwd=str(ROOT_DIR),
+                        env=clean_env,
                     )
                     restart_app = True
                 else:
@@ -837,7 +839,7 @@ class GuardBackend:
                 self._busy = False
                 self._eval("_renderState", self._build_state_payload())
             if restart_app:
-                time.sleep(2.0)
+                time.sleep(1.0)
                 self.quit_app()
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1232,7 +1234,22 @@ class GuardBackend:
                     "code": 1,
                     "title": "Не задана VPN-ссылка",
                     "kind": "validation",
-                    "summary": "Сначала нажмите «VPN» и вставьте вашу ссылку vless:// или hysteria2://.",
+                    "summary": "Сначала укажите вашу ссылку vless:// или hysteria2:// (кнопка «Настроить VPN»).",
+                    "trace": None,
+                },
+            )
+            return
+        distro = self._cfg.get("WSL_DISTRO", "ubuntu-claude")
+        img = self._cfg.get("WSL_IMAGE", "")
+        if distro not in self._sys_info.get("distros", []) and (not img or not Path(img).exists()):
+            self._eval(
+                "_onTaskEnd",
+                {
+                    "ok": False,
+                    "code": 1,
+                    "title": "Не найден образ Ubuntu",
+                    "kind": "validation",
+                    "summary": "Сначала нажмите «Скачать 24.04» или выберите файл образа Ubuntu (.wsl / .tar.gz).",
                     "trace": None,
                 },
             )
