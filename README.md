@@ -4,6 +4,15 @@
 
 > **Инструкция для пользователей (без тех. жаргона):** открыть онлайн → **[WSL Claude Guard Guide](https://fivgpn.pages.fivgpn.com/wsl-claude-code-desktop/)** *(или локально [readme.html](readme.html))*.
 
+## Установка для обычных пользователей (без Git)
+
+1. Нажмите зелёную кнопку **`<> Code` → `Download ZIP`** вверху страницы *(или скачайте напрямую: [wsl-claude-code-desktop.zip](https://github.com/yesfedor/wsl-claude-code-desktop/archive/refs/heads/main.zip))*.
+2. Распакуйте архив в любую удобную папку на диске (например `C:\wsl-claude` или `D:\Programs\wsl-claude` — лучше без русских букв и пробелов в пути).
+3. Откройте внутри папки **[readme.html](readme.html)** (понятная пошаговая инструкция) и один раз дважды кликните по **`build.bat`** — он сам соберёт приложение и создаст ярлык **`WSL Claude Guard`**.
+4. Дальше просто запускайте ярлык **`WSL Claude Guard`** (подробные 4 шага первой настройки — в [онлайн-инструкции](https://fivgpn.pages.fivgpn.com/wsl-claude-code-desktop/)).
+
+---
+
 ## Структура проекта
 
 ```text
