@@ -739,6 +739,32 @@
     background: rgba(217, 119, 87, 0.14);
   }
   .chip.clickable { cursor: pointer; transition: background 0.1s, border-color 0.1s; }
+  #btn-update { position: relative; }
+  .upd-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 1.5px solid var(--win-bg);
+    display: none;
+  }
+  .upd-files {
+    max-height: 190px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .upd-file {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11.5px;
+    color: var(--text-sec);
+    line-height: 1.6;
+  }
   .chip.clickable:hover { background: var(--ctrl-hover); border-color: var(--border-strong); color: var(--text); }
   .prereq-list { display: flex; flex-direction: column; gap: 7px; }
   .prereq-item {
@@ -783,6 +809,10 @@
       <span id="chip-vpn" class="chip"><span class="dot"></span>VPN: проверка…</span>
       <button class="subtle icon-only" title="Инструкция для пользователей (readme.html)" onclick="openReadme()">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.7c0 1.1-1.6 1.4-1.6 2.4M8 11.7h.01"/></svg>
+      </button>
+      <button id="btn-update" class="subtle icon-only" title="Проверить обновления приложения" onclick="checkUpdates()">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7M5 7l3 3 3-3M3 13h10"/></svg>
+        <span id="upd-dot" class="upd-dot"></span>
       </button>
       <button class="subtle icon-only" title="Обновить статус WSL" onclick="refreshSystem()">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
@@ -1334,6 +1364,65 @@ async function hideToTray() {
 async function openReadme() {
   await window.pywebview.api.open_readme();
 }
+
+// ----- Обновление приложения с GitHub (без потери .env) -----------------------------
+function renderUpdateModal(res) {
+  if (!res || !res.ok) {
+    openModal(
+      `<h3>Не удалось проверить обновления</h3><p class="hint">${esc((res && res.error) || 'Неизвестная ошибка')}</p>`,
+      `<button onclick="closeModal()">Закрыть</button><button class="accent" onclick="checkUpdates()">Повторить</button>`
+    );
+    return;
+  }
+  if (!res.available) {
+    openModal(
+      `<h3>У вас последняя версия</h3><p class="hint">Файлы программы совпадают с актуальной версией на GitHub. Ваши настройки (.env) при обновлении никогда не затрагиваются.</p>`,
+      `<button class="accent" onclick="closeModal()">Отлично</button>`
+    );
+    return;
+  }
+  const files = res.files || [];
+  const shown = files.slice(0, 14).map(f => `<div class="upd-file">${esc(f)}</div>`).join('');
+  const more = files.length > 14 ? `<div class="upd-file">… и ещё ${files.length - 14}</div>` : '';
+  const how = res.frozen
+    ? 'Программа сама пересоберётся и перезапустится (~30 секунд, нужен интернет).'
+    : 'Файлы будут обновлены; перезапустите программу вручную.';
+  const re = res.needs_reprovision
+    ? `<p class="hint">После перезапуска нажмите «Обновить» в панели команд, чтобы применить изменения внутри Ubuntu.</p>`
+    : '';
+  openModal(
+    `<h3>Доступно обновление (файлов: ${files.length})</h3>
+     <p class="hint">Ваш <b>.env</b>, виртуальный диск Ubuntu и ярлыки не затрагиваются. ${esc(how)}</p>
+     <div class="upd-files">${shown}${more}</div>
+     ${re}`,
+    `<button onclick="closeModal()">Позже</button>
+     <button class="accent" onclick="applyUpdate()">Обновить и перезапустить</button>`
+  );
+}
+
+window._onUpdateResult = function(res) {
+  const has = !!(res && res.ok && res.available);
+  document.getElementById('upd-dot').style.display = has ? 'block' : 'none';
+  document.getElementById('btn-update').title = has
+    ? `Доступно обновление (файлов: ${res.files.length})`
+    : 'Проверить обновления приложения';
+  if (!res || !res.silent) renderUpdateModal(res);
+};
+
+async function checkUpdates() {
+  openModal(
+    `<h3>Проверка обновлений…</h3>
+     <div class="progress-track indeterminate"><div class="progress-fill"></div></div>
+     <p class="hint">Загружаю актуальную версию с GitHub и сравниваю с вашими файлами…</p>`,
+    `<button onclick="closeModal()">Закрыть</button>`
+  );
+  await window.pywebview.api.check_updates(false);
+}
+
+async function applyUpdate() {
+  closeModal();
+  await window.pywebview.api.apply_update();
+}
 async function pickDir() {
   const st = await window.pywebview.api.pick_wsl_dir();
   if (st) renderState(st);
@@ -1680,6 +1769,8 @@ window.addEventListener('pywebviewready', async () => {
   renderState(fastState);
   appendLog('Интерфейс готов. Проверяю состояние WSL в фоне…', 'log-info');
   window.pywebview.api.refresh_system_async();
+  // Тихая проверка обновлений: если есть новая версия — на кнопке появится точка
+  setTimeout(() => { try { window.pywebview.api.check_updates(true); } catch (_) {} }, 5000);
 });
 </script>
 </body>

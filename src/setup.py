@@ -26,9 +26,12 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 try:
@@ -490,6 +493,59 @@ def set_windows_autostart(enabled: bool) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Обновление приложения с GitHub (без перекачки ZIP и без потери .env)
+# ---------------------------------------------------------------------------
+UPDATE_REPO = "yesfedor/wsl-claude-code-desktop"
+UPDATE_ZIP_URL = f"https://github.com/{UPDATE_REPO}/archive/refs/heads/main.zip"
+UPDATE_ROOT_FILES = ("build.bat", "readme.html", "README.md", ".env.example")
+UPDATE_TEXT_EXT = {".py", ".ps1", ".sh", ".html", ".bat", ".md", ".json", ".yml", ".txt"}
+
+
+def _update_rel_ok(rel: str) -> bool:
+    """Только код приложения: src/** и пара корневых файлов. .env, dist, lnk и т.п. никогда не трогаем."""
+    rel = rel.replace("\\", "/")
+    if "__pycache__" in rel or rel.endswith(".pyc") or rel.startswith("src/build/"):
+        return False
+    return rel in UPDATE_ROOT_FILES or rel.startswith("src/")
+
+
+def _update_norm(rel: str, data: bytes) -> bytes:
+    if Path(rel).suffix.lower() in UPDATE_TEXT_EXT or rel == ".env.example":
+        return data.replace(b"\r\n", b"\n")
+    return data
+
+
+def analyze_update_zip(zip_path: Path, out_dir: Path, target_root: Path) -> dict:
+    """Сравнивает архив GitHub с локальными файлами (без учёта CRLF/LF); изменённые файлы кладёт в out_dir."""
+    changed: list[str] = []
+    with zipfile.ZipFile(zip_path) as zf:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        if not infos:
+            raise RuntimeError("Архив обновления пуст")
+        prefix = infos[0].filename.split("/", 1)[0] + "/"
+        for info in infos:
+            if not info.filename.startswith(prefix):
+                continue
+            rel = info.filename[len(prefix):]
+            if not _update_rel_ok(rel):
+                continue
+            data = zf.read(info)
+            local = target_root / rel
+            if local.exists():
+                try:
+                    if _update_norm(rel, local.read_bytes()) == _update_norm(rel, data):
+                        continue
+                except OSError:
+                    pass
+            staged = out_dir / rel
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(data)
+            changed.append(rel)
+    changed.sort()
+    return {"files": changed, "needs_reprovision": "src/scripts/provision.sh" in changed}
+
+
+# ---------------------------------------------------------------------------
 # Backend API для pywebview + системный трей
 # ---------------------------------------------------------------------------
 class GuardBackend:
@@ -512,6 +568,9 @@ class GuardBackend:
         self._xray_releases_cache: list[dict[str, str]] | None = None
         self._eval_queue: queue.Queue[str] = queue.Queue()
         self._ready = False
+        self._update_checking = False
+        self._pending_update: dict | None = None
+        self._update_tmp: Path | None = None
         threading.Thread(target=self._eval_loop, daemon=True).start()
 
     def _eval_loop(self) -> None:
@@ -641,6 +700,147 @@ class GuardBackend:
             os.startfile(str(README_HTML))
         else:
             self._js_log("Файл readme.html не найден рядом со скриптом.", "log-warn")
+
+    # ----- Обновление приложения -----------------------------------------------------
+    def check_updates(self, silent: bool = False) -> None:
+        """Скачивает актуальный архив с GitHub и сравнивает с локальными файлами. Результат — в window._onUpdateResult."""
+        if self._update_checking:
+            return
+
+        def worker() -> None:
+            self._update_checking = True
+            res: dict
+            try:
+                if not (ROOT_DIR / "src").is_dir():
+                    raise RuntimeError("Рядом с программой нет папки src — автообновление недоступно. Скачайте ZIP заново и распакуйте целиком.")
+                if self._update_tmp:
+                    shutil.rmtree(self._update_tmp, ignore_errors=True)
+                tmp = Path(tempfile.mkdtemp(prefix="wcg-update-"))
+                self._update_tmp = tmp
+                zpath = tmp / "main.zip"
+                req = urllib.request.Request(UPDATE_ZIP_URL, headers={"User-Agent": "wsl-claude-guard-updater/1.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp, open(zpath, "wb") as out:
+                    shutil.copyfileobj(resp, out)
+                info = analyze_update_zip(zpath, tmp / "staged", ROOT_DIR)
+                self._pending_update = {"dir": tmp / "staged", "files": info["files"]}
+                res = {
+                    "ok": True,
+                    "available": bool(info["files"]),
+                    "files": info["files"],
+                    "needs_reprovision": info["needs_reprovision"],
+                    "frozen": bool(getattr(sys, "frozen", False)),
+                }
+            except urllib.error.URLError:
+                res = {"ok": False, "error": "Не удалось связаться с GitHub. Проверьте интернет (или включите VPN) и повторите."}
+            except Exception as e:
+                res = {"ok": False, "error": str(e)}
+            finally:
+                self._update_checking = False
+            res["silent"] = bool(silent)
+            self._eval("_onUpdateResult", res)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _sync_scripts_into_distro(self, distro: str) -> bool:
+        """Копирует обновлённые claude-gate.sh / render-singbox.py внутрь уже установленного дистрибутива."""
+        def wsl_path(p: Path) -> str:
+            s = str(p.resolve())
+            return f"/mnt/{s[0].lower()}{s[2:].replace(chr(92), '/')}"
+
+        gate = wsl_path(SRC_DIR / "scripts" / "claude-gate.sh")
+        render = wsl_path(SRC_DIR / "scripts" / "render-singbox.py")
+        bash_cmd = (
+            f"cp '{gate}' /usr/local/bin/claude-gate.sh && "
+            f"cp '{render}' /usr/local/bin/render-singbox.py && "
+            "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py && "
+            "chmod +x /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py"
+        )
+        sub_env = dict(os.environ)
+        sub_env["WSL_UTF8"] = "1"
+        try:
+            r = subprocess.run(
+                ["wsl", "-d", distro, "-u", "root", "--", "bash", "-c", bash_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=sub_env,
+                timeout=40,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            return r.returncode == 0
+        except Exception:
+            return False
+
+    def apply_update(self) -> None:
+        """Копирует скачанные файлы поверх проекта (.env не трогается), синхронизирует скрипты в WSL и пересобирает .exe."""
+        pend = self._pending_update
+        if self._busy:
+            self._js_log("Дождитесь завершения текущей операции…", "log-warn")
+            return
+        if not pend or not pend["files"]:
+            self._js_log("Нет загруженного обновления — сначала нажмите «Проверить обновления».", "log-warn")
+            return
+
+        def worker() -> None:
+            self._busy = True
+            title = "Обновление приложения"
+            self._eval("_onTaskStart", {"title": title, "kind": "update", "steps": []})
+            self._js_log(f"--- {title} ---", "log-info")
+            restart_app = False
+            try:
+                for rel in pend["files"]:
+                    dst = ROOT_DIR / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(pend["dir"] / rel, dst)
+                    self._js_log(f"  обновлён: {rel}")
+
+                self._cfg = load_env(ENV_FILE)
+                distro = self._cfg.get("WSL_DISTRO", "")
+                synced = False
+                if distro and distro in self._sys_info.get("distros", []):
+                    synced = self._sync_scripts_into_distro(distro)
+                    self._js_log(
+                        "  скрипты внутри Ubuntu синхронизированы" if synced else "  не удалось синхронизировать скрипты внутри Ubuntu (нажмите «Обновить»)",
+                        "log-ok" if synced else "log-warn",
+                    )
+
+                frozen = bool(getattr(sys, "frozen", False))
+                extra = " После перезапуска нажмите «Обновить», чтобы применить изменения внутри Ubuntu." if pend.get("files") and "src/scripts/provision.sh" in pend["files"] else ""
+                if frozen:
+                    summary = f"Обновлено файлов: {len(pend['files'])}. Приложение пересобирается и само перезапустится через ~30 секунд.{extra}"
+                    script = SRC_DIR / "update-rebuild.ps1"
+                    if not script.exists():
+                        raise RuntimeError("Не найден src\\update-rebuild.ps1 — запустите build.bat вручную.")
+                    flags = CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+                    subprocess.Popen(
+                        [get_powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ParentPid", str(os.getpid())],
+                        creationflags=flags,
+                        close_fds=True,
+                        cwd=str(ROOT_DIR),
+                    )
+                    restart_app = True
+                else:
+                    summary = f"Обновлено файлов: {len(pend['files'])}. Перезапустите программу вручную.{extra}"
+
+                self._pending_update = None
+                if self._update_tmp:
+                    shutil.rmtree(self._update_tmp, ignore_errors=True)
+                    self._update_tmp = None
+                self._js_log(summary, "log-ok")
+                self._eval("_onTaskEnd", {"ok": True, "code": 0, "title": title, "kind": "update", "summary": summary, "trace": None})
+                self._eval("_onUpdateResult", {"ok": True, "available": False, "files": [], "silent": True})
+            except Exception as e:
+                self._js_log(f"Ошибка обновления: {e}", "log-err")
+                self._eval("_onTaskEnd", {"ok": False, "code": 1, "title": title, "kind": "update", "summary": str(e), "trace": None})
+            finally:
+                self._busy = False
+                self._eval("_renderState", self._build_state_payload())
+            if restart_app:
+                time.sleep(2.0)
+                self.quit_app()
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def show_window(self) -> None:
         if self._window:
