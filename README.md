@@ -1,0 +1,91 @@
+# WSL Claude Guard (`ubuntu-claude`)
+
+Коробочная изолированная среда для запуска **официального Claude Desktop / Claude Code** и **Opera Worldwide (EN-US)** на Windows 11 через **WSL 3.x + WSLg** с железным killswitch, «мини-ТСПУ», родным **Xray-core** (с выбором версии ядра) и **нативным Windows 11 Fluent GUI (`pywebview` + системный трей + иконка в таскбаре)**.
+
+> **Инструкция для пользователей (без тех. жаргона):** открыть онлайн → **[WSL Claude Guard Guide](https://fivgpn.pages.fivgpn.com/wsl-claude-code-desktop/)** *(или локально [readme.html](readme.html))*.
+
+## Структура проекта
+
+```text
+wsl-claude/
+├── build.bat              # Собрать dist\wsl-claude-guard.exe + создать ярлык в корне (+ Рабочий стол)
+├── readme.html            # Короткая инструкция для пользователей (без тех. жаргона)
+├── WSL Claude Guard.lnk   # Появляется автоматически после build.bat (в .gitignore)
+├── .env.example           # Шаблон конфигурации (.env создаётся автоматически и скрыт в .gitignore)
+└── src/                   # Все исходники, скрипты и ресурсы
+    ├── setup.py           # Нативный Windows 11 GUI + системный трей (pywebview + pystray)
+    ├── ui.html            # Интерфейс Win11 Dark Fluent (WinUI 3)
+    ├── run-dev.bat        # Dev-запуск src\setup.py напрямую без сборки .exe
+    ├── assets/            # Фирменная иконка 512×512 (app.ico / app.png)
+    ├── build-exe.ps1      # Сборка --onefile --noconsole .exe и создание ярлыков
+    ├── install.ps1        # Импорт и настройка WSL-дистрибутива
+    ├── start-claude.ps1   # Запуск Claude Desktop через WSLg
+    ├── status.ps1         # Проверка сервисов, trace и лога мини-ТСПУ
+    ├── create-shortcuts.ps1
+    └── scripts/           # Linux-скрипты (provision.sh, render-singbox.py, claude-gate.sh)
+```
+
+## Быстрый старт (Windows 11)
+
+1. Убедитесь, что WSL обновлён (`wsl --update`, рекомендуется **WSL 3.x**).
+2. Запустите **`build.bat`** — соберёт автономный `dist\wsl-claude-guard.exe` без консоли, создаст ярлык **`WSL Claude Guard.lnk`** прямо в корне папки и предложит добавить его на Рабочий стол *(для разработки без сборки `.exe` есть `src\run-dev.bat`)*.
+3. В окне **WSL Claude Guard**:
+   - Нажмите **VPN** — вставьте ссылку `vless://...` / `hysteria2://...`, нажмите **Разобрать URI**, задайте `EXPECTED_IP` / `EXPECTED_LOC` с `https://claude.ai/cdn-cgi/trace` и при необходимости выберите нужную версию ядра **Xray-core** из списка релизов.
+   - На строке **Образ Ubuntu** нажмите **Обзор…** или **Скачать 24.04**.
+   - Нажмите **Установить** — прогресс-бар вверху проведёт по 4 шагам до зелёного уведомления **«Установка завершена»**. После установки кнопка сменится на **Обновить**, а главной станет **Claude Desktop**.
+   - Блок **«Параметры и настройки»** сворачивается в 1 клик, отдавая всё место под журнал операций. Внутри также находятся Win11-тумблеры **В трей при закрытии**, **Запускать свёрнутым** и **Автозапуск с Windows 11**.
+
+---
+
+## Параметры `.env`
+
+| Параметр | Что значит |
+|---|---|
+| `WSL_DISTRO` | Имя изолированной Linux-системы в `wsl -l -v` (например `ubuntu-claude`). |
+| `WSL_DIR` | Папка на диске Windows для `ext4.vhdx` (лучше SSD 15+ ГБ). |
+| `WSL_IMAGE` | Установочный образ Ubuntu (`.wsl` или `.rootfs.tar.gz`). |
+| `WSL_USER` | Обычный Linux-пользователь (не `root` — нужен для песочницы Opera и Claude; `sudo` без пароля). |
+| `VPN_URI` | Ссылка `vless://...` (Reality / Vision / xHTTP / gRPC / WS / TCP) или `hysteria2://...` из `v2rayN`. |
+| `VPN_SERVER_IP` | **Входной** IPv4 вашего VPN-сервера (куда подключается Xray/sing-box, `ipv4_only`). |
+| `XRAY_VERSION` | Версия ядра VLESS `XTLS/Xray-core` (`latest` или конкретный тег, например `v25.10.15`). |
+| `EXPECTED_IP` / `EXPECTED_LOC` / `EXPECTED_COLO` | Ожидаемый **выходной** IP, страна и узел Cloudflare на `https://claude.ai/cdn-cgi/trace`. |
+| `DNS_SERVER` | DNS внутри VPN (по умолчанию Google DoH по IP `https://8.8.8.8/dns-query`, также DoT `tls://8.8.8.8:853`). |
+| `TIMEZONE` | `auto` — при каждом старте VPN синхронизирует часовой пояс ОС и Opera по реальному IP (`ipinfo.io/timezone`). |
+| `TRAFFIC_MODE` | `all_vpn` (блок IPv6, STUN/WebRTC и `.ru`/`.рф`/`.su`/`.by`, остальное строго через VPN) или `strict` (только белый список доменов). |
+| `LOG_MAX_MB` | Жёсткий потолок размера лога аудита `/var/log/claude-guard/sing-box.log` (по умолчанию `10` МБ). |
+| `INSTALL_CLAUDE_CLI` | `1` — ставить дополнительно консольный `claude` CLI (с симлинком `/usr/local/bin/claude`). |
+| `FORWARD_PORTS` | Локальные dev-порты для проброса на Windows `localhost` через `socat` (`3000,5173,8000,8080` или `winPort:wslPort`). |
+| `TRAY_ON_CLOSE` / `START_MINIMIZED` | `1`/`0` — сворачивать в трей по `×` и запускать свёрнутым. |
+
+---
+
+## Как устроена защита
+
+1. **Изолированный network namespace `claude-vpn`**:
+   - Внутри `claude-vpn` физически нет `eth0` — только `lo` и `tun-claude`. Остальные ваши WSL-дистрибутивы (`ubuntu-26.04-dev`, `docker-desktop` и др.) вообще не задеты.
+   - Упал туннель → пропал `tun-claude` → 0 маршрутов наружу (утечка РФ-IP физически невозможна).
+2. **Родной `Xray-core` + `sing-box` TUN**:
+   - Для `vless://` транспорт держит нативный **Xray-core** выбранной версии (`XRAY_VERSION`: от `v1.8.x` / `v25.x` до последних `v26+` с Reality, `xtls-rprx-vision`, `xHTTP`, `X25519MLKEM768`).
+   - `sing-box` отвечает за `tun-claude` в `claude-vpn`, DoH/DoT DNS (`ipv4_only`) и L7-фильтрацию «мини-ТСПУ» (блок IPv6, STUN/WebRTC, `.ru`/`.рф`/`.su`/`.by`).
+   - В WSL mirrored-режиме `bypass-host-tun` автоматически прописывает прямой маршрут до входного IPv4 сервера через физический шлюз (`eth0`) мимо TUN-адаптера `v2rayN`.
+3. **Событийная блокировка (`event-driven gate`)**:
+   - `tun-claude` поднимается с `auto_route: false`.
+   - В `ExecStartPost` скрипт `claude-gate.sh` проверяет `https://claude.ai/cdn-cgi/trace` через локальный SOCKS5 (`127.0.0.1:10899`) и **только при 100% совпадении `ip`/`loc`/`colo`** переносит `tun-claude` в `claude-vpn` и открывает маршрут `default`. При любом обрыве маршрут сразу закрывается.
+4. **Безопасный проброс dev-портов (`claude-portfwd.service`)**:
+   - `socat` пробрасывает только указанные `127.0.0.1:<port>` в `claude-vpn` без добавления IP-маршрутов — killswitch остаётся нетронутым.
+5. **Чистое окружение без утечек Windows**:
+   - `appendWindowsPath=false` в `/etc/wsl.conf` — Windows-браузер случайно не откроется при OAuth-логине.
+   - Внутри стоит **Opera Worldwide** (`en-US`, политика `WebRtcIPHandling: disable_non_proxied_udp`, блокировка геолокации, отдельный `XDG_RUNTIME_DIR`).
+   - Таймер `claude-log-trim.timer` держит лог строго в пределах `LOG_MAX_MB` МБ.
+
+---
+
+## Скрипты PowerShell (для запуска без GUI)
+
+```powershell
+.\src\install.ps1          # импорт и настройка дистрибутива (повторный запуск обновляет конфиг)
+.\src\status.ps1           # статус сервисов, живой claude.ai/cdn-cgi/trace и лог мини-ТСПУ
+.\src\start-claude.ps1     # проверка шлюза и запуск Claude Desktop через WSLg
+.\src\create-shortcuts.ps1 # создать ярлыки в lnk\ (флаг -AlsoDesktop — ещё и на Рабочий стол)
+.\src\build-exe.ps1        # собрать dist\wsl-claude-guard.exe + ярлык в корне
+```

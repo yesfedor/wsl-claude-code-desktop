@@ -1,0 +1,28 @@
+# Секреты и локальные конфиги
+.env
+.env.local
+*.env
+!.env.example
+
+# Образы, ярлыки (содержат локальные пути) и логи
+lnk/
+*.lnk
+*.wsl
+*.vhdx
+*.tar
+*.tar.gz
+*.log
+
+# Сборка .exe (PyInstaller) и GitLab Pages
+dist/
+build/
+public/
+*.spec
+
+# Python / IDE / OS
+__pycache__/
+*.py[cod]
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

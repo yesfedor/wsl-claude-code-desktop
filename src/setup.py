@@ -1,0 +1,1085 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "pywebview>=5.3",
+#   "pystray>=0.19.5",
+#   "pillow>=10.4",
+# ]
+# ///
+"""
+WSL Claude Guard — нативное Windows 11 GUI-приложение (pywebview + системный трей + иконка в таскбаре).
+Запуск:  uvw run --gui-script setup.py   |   run.bat   |   dist\\wsl-claude-guard.exe
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+from ctypes import wintypes
+import io
+import json
+import os
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pystray
+import webview
+from PIL import Image
+
+# Пути: BUNDLE_DIR — ресурсы внутри PyInstaller, ROOT_DIR — корень проекта (.env), SRC_DIR — src/
+if getattr(sys, "frozen", False):
+    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    _exe_dir = Path(sys.executable).resolve().parent
+    ROOT_DIR = _exe_dir.parent if (_exe_dir.name.lower() == "dist" and (_exe_dir.parent / "src").exists()) else _exe_dir
+    SRC_DIR = ROOT_DIR / "src"
+else:
+    SRC_DIR = Path(__file__).resolve().parent
+    ROOT_DIR = SRC_DIR.parent if SRC_DIR.name.lower() == "src" else SRC_DIR
+    BUNDLE_DIR = SRC_DIR
+
+ENV_FILE = ROOT_DIR / ".env"
+UI_HTML = BUNDLE_DIR / "ui.html"
+README_HTML = (ROOT_DIR / "readme.html") if (ROOT_DIR / "readme.html").exists() else (BUNDLE_DIR / "readme.html")
+ICON_ICO = (SRC_DIR / "assets" / "app.ico") if (SRC_DIR / "assets" / "app.ico").exists() else (BUNDLE_DIR / "assets" / "app.ico")
+ICON_PNG = (SRC_DIR / "assets" / "app.png") if (SRC_DIR / "assets" / "app.png").exists() else (BUNDLE_DIR / "assets" / "app.png")
+
+APP_TITLE = "WSL Claude Guard"
+APP_USER_MODEL_ID = "wsl-claude-guard.app"
+
+UBUNTU_2404_URL = (
+    "https://cloud-images.ubuntu.com/wsl/releases/24.04/current/"
+    "ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz"
+)
+UBUNTU_2404_FILENAME = "ubuntu-24.04-wsl-amd64.rootfs.tar.gz"
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+GATE_OK_RE = re.compile(r"\[GATE OK\]\s+ip=([^\s]+)\s+loc=([^\s]+)(?:\s+colo=([^\s]*))?")
+STEP_MARKER_RE = re.compile(r"\[STEP\s+(\d+)\.(\d+)\]")
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+DEFAULTS: dict[str, str] = {
+    "WSL_DISTRO": "ubuntu-claude",
+    "WSL_DIR": r"D:\wsl\ubuntu-claude",
+    "WSL_IMAGE": r"D:\wsl\ubuntu-26.04-wsl-amd64.wsl",
+    "WSL_USER": "ubuntu",
+    "VPN_URI": "",
+    "VPN_SERVER_IP": "",
+    "XRAY_VERSION": "latest",
+    "EXPECTED_IP": "",
+    "EXPECTED_LOC": "US",
+    "EXPECTED_COLO": "",
+    "DNS_SERVER": "https://8.8.8.8/dns-query",
+    "TIMEZONE": "auto",
+    "LOCALE": "en_US.UTF-8",
+    "TRAFFIC_MODE": "all_vpn",
+    "LOG_MAX_MB": "10",
+    "INSTALL_CLAUDE_CLI": "1",
+    "FORWARD_PORTS": "3000,5173,8000,8080",
+    "TRAY_ON_CLOSE": "1",
+    "START_MINIMIZED": "0",
+}
+
+FIELD_META: list[dict[str, str]] = [
+    {"key": "WSL_DISTRO", "label": "Имя WSL-дистрибутива", "desc": "Имя системы в wsl -l -v (например ubuntu-claude)"},
+    {"key": "WSL_DIR", "label": "Папка диска (ext4.vhdx)", "desc": "Где хранится виртуальный диск Linux (лучше SSD 15+ ГБ)"},
+    {"key": "WSL_IMAGE", "label": "Образ Ubuntu (.wsl / .tar.gz)", "desc": "Установочный образ (Проводник или авто-скачивание 24.04)"},
+    {"key": "WSL_USER", "label": "Пользователь Linux", "desc": "Обычный пользователь для песочницы Opera и Claude (sudo без пароля)"},
+    {"key": "VPN_URI", "label": "VPN ссылка (VLESS / HY2)", "desc": "vless:// или hysteria2:// из v2rayN / Hiddify"},
+    {"key": "VPN_SERVER_IP", "label": "Входной IPv4 VPN-сервера", "desc": "Адрес подключения Xray / sing-box (ipv4_only, не выходной IP)"},
+    {"key": "XRAY_VERSION", "label": "Версия ядра VLESS (Xray)", "desc": "latest или конкретный релиз XTLS/Xray-core (если сервер на старой версии)"},
+    {"key": "EXPECTED_IP", "label": "Ожидаемый выходной IP", "desc": "Поле ip= с https://claude.ai/cdn-cgi/trace (например 198.51.100.10)"},
+    {"key": "EXPECTED_LOC", "label": "Ожидаемая страна (loc)", "desc": "Поле loc= с claude.ai/cdn-cgi/trace (US, NL, DE…)"},
+    {"key": "EXPECTED_COLO", "label": "Узел Cloudflare (colo)", "desc": "Поле colo= (например EWR), можно оставить пустым"},
+    {"key": "DNS_SERVER", "label": "DNS (DoH / DoT / UDP)", "desc": "По умолчанию Google DoH по IP: https://8.8.8.8/dns-query"},
+    {"key": "TIMEZONE", "label": "Часовой пояс", "desc": "auto — синхронизация по IP VPN, либо America/New_York"},
+    {"key": "TRAFFIC_MODE", "label": "Режим «мини-ТСПУ»", "desc": "all_vpn (блок .ru / IPv6 / STUN) или strict (белый список доменов)"},
+    {"key": "FORWARD_PORTS", "label": "Проброс портов (Win←WSL)", "desc": "Dev-порты на Windows localhost: 3000,5173,8000 или 8080:80"},
+    {"key": "LOG_MAX_MB", "label": "Лимит лога (МБ)", "desc": "Максимальный размер /var/log/claude-guard/sing-box.log"},
+    {"key": "INSTALL_CLAUDE_CLI", "label": "Claude Code CLI", "desc": "1 — ставить консольный claude, 0 — только Desktop"},
+]
+
+INSTALL_STEPS = [
+    {"title": "Образ Ubuntu", "subs": ["Импорт / проверка WSL", "Копирование .env и иконки"]},
+    {"title": "Система и приложения", "subs": ["Локаль, git и Zsh (OMZ)", "Xray-core и sing-box", "Браузер Opera EN-US", "Claude Desktop и CLI", "Службы systemd и порты"]},
+    {"title": "Перезапуск WSL", "subs": ["Остановка дистрибутива", "Активация systemd"]},
+    {"title": "VPN и проверка", "subs": ["Запуск xray / sing-box", "Проверка claude.ai/trace"]},
+]
+INSTALL_TOTAL_SUBS = sum(len(s["subs"]) for s in INSTALL_STEPS)
+
+
+# ---------------------------------------------------------------------------
+# Win32 helpers: AppUserModelID, бесшовная тёмная шапка Win11, своя иконка
+# ---------------------------------------------------------------------------
+def setup_win32_appid() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
+
+
+def apply_win32_window_style(title: str, ico_path: Path) -> None:
+    """Безопасно применяет тёмную шапку Win11 и иконку (64-bit ctypes + async PostMessageW)."""
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+        dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+
+        hwnd = None
+        for _ in range(40):
+            hwnd = user32.FindWindowW(None, title)
+            if hwnd:
+                break
+            time.sleep(0.08)
+        if not hwnd:
+            return
+
+        # Тёмная тема Win11 + бесшовный цвет шапки #202020 (BGR = 0x00202020)
+        dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        caption_bgr = ctypes.c_uint(0x00202020)
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_bgr), ctypes.sizeof(caption_bgr))
+        text_bgr = ctypes.c_uint(0x00F3F3F3)
+        dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_bgr), ctypes.sizeof(text_bgr))
+        border_bgr = ctypes.c_uint(0x00323232)
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_bgr), ctypes.sizeof(border_bgr))
+
+        # Своя иконка через неблокирующий PostMessageW (исключает deadlock с UI-потоком)
+        if ico_path.exists():
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x00000010
+            WM_SETICON = 0x0080
+            hicon_big = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 256, 256, LR_LOADFROMFILE)
+            hicon_small = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+            if hicon_big:
+                user32.PostMessageW(hwnd, WM_SETICON, 1, hicon_big)
+            if hicon_small:
+                user32.PostMessageW(hwnd, WM_SETICON, 0, hicon_small)
+    except Exception:
+        pass
+
+
+def build_small_icon_data_url(png_path: Path) -> str:
+    """Генерирует миниатюру 64x64 (~3 КБ) для шапки окна вместо 512 КБ в каждом IPC-вызове."""
+    if not png_path.exists():
+        return ""
+    try:
+        with Image.open(png_path) as im:
+            small = im.convert("RGBA").resize((64, 64), Image.LANCZOS)
+            buf = io.BytesIO()
+            small.save(buf, format="PNG", optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/png;base64,{b64}"
+    except Exception:
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# .env I/O и вспомогательные функции
+# ---------------------------------------------------------------------------
+def load_env(path: Path) -> dict[str, str]:
+    data = dict(DEFAULTS)
+    if not path.exists():
+        return data
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        data[k.strip()] = v.strip().strip('"').strip("'")
+    return data
+
+
+def save_env(path: Path, cfg: dict[str, str]) -> None:
+    content = f"""# Сгенерировано WSL Claude Guard (setup.py)
+
+# --- Параметры WSL-дистрибутива -----------------------------------------------
+WSL_DISTRO={cfg["WSL_DISTRO"]}
+WSL_DIR={cfg["WSL_DIR"]}
+WSL_IMAGE={cfg["WSL_IMAGE"]}
+WSL_USER={cfg["WSL_USER"]}
+
+# --- VPN-подключение (внутри изолированного netns claude-vpn) -----------------
+VPN_URI={cfg["VPN_URI"]}
+VPN_SERVER_IP={cfg["VPN_SERVER_IP"]}
+XRAY_VERSION={cfg["XRAY_VERSION"]}
+
+# --- Ожидаемый выход на https://claude.ai/cdn-cgi/trace -----------------------
+EXPECTED_IP={cfg["EXPECTED_IP"]}
+EXPECTED_LOC={cfg["EXPECTED_LOC"]}
+EXPECTED_COLO={cfg["EXPECTED_COLO"]}
+
+# --- Окружение, порты, трей и политика «мини-ТСПУ» ----------------------------
+DNS_SERVER={cfg["DNS_SERVER"]}
+TIMEZONE={cfg["TIMEZONE"]}
+LOCALE={cfg["LOCALE"]}
+TRAFFIC_MODE={cfg["TRAFFIC_MODE"]}
+LOG_MAX_MB={cfg["LOG_MAX_MB"]}
+INSTALL_CLAUDE_CLI={cfg["INSTALL_CLAUDE_CLI"]}
+FORWARD_PORTS={cfg["FORWARD_PORTS"]}
+TRAY_ON_CLOSE={cfg["TRAY_ON_CLOSE"]}
+START_MINIMIZED={cfg["START_MINIMIZED"]}
+"""
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def mask_uri(uri: str) -> str:
+    if not uri:
+        return "(не задан)"
+    try:
+        u = urlparse(uri)
+        user = u.username or ""
+        masked = (user[:4] + "…" + user[-4:]) if len(user) > 10 else "***"
+        port = f":{u.port}" if u.port else ""
+        return f"{u.scheme}://{masked}@{u.hostname or '?'}{port}?…"
+    except Exception:
+        return uri[:24] + "…"
+
+
+def inspect_vpn_uri(uri: str) -> dict:
+    try:
+        u = urlparse(uri.strip())
+        scheme = u.scheme.lower()
+        if scheme not in ("vless", "hysteria2", "hy2"):
+            return {"ok": False, "summary": f"Неподдерживаемый протокол '{scheme}' (нужен vless:// или hysteria2://)", "resolved": ""}
+        if not u.hostname:
+            return {"ok": False, "summary": "В ссылке не указан хост сервера", "resolved": ""}
+        if not u.username:
+            return {"ok": False, "summary": "В ссылке не указан UUID / пароль", "resolved": ""}
+        qs = {k: v[0] for k, v in parse_qs(u.query).items()}
+        port = u.port or 443
+        sec = qs.get("security", "tls" if scheme != "vless" else "none")
+        net = qs.get("type", "udp" if scheme != "vless" else "tcp")
+        sni = qs.get("sni") or u.hostname
+        resolved = ""
+        try:
+            infos = socket.getaddrinfo(u.hostname, None, socket.AF_INET, socket.SOCK_STREAM)
+            if infos:
+                resolved = infos[0][4][0]
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "summary": f"{scheme.upper()} · {u.hostname}:{port} · security={sec} · type={net} · sni={sni}",
+            "resolved": resolved,
+        }
+    except Exception as e:
+        return {"ok": False, "summary": f"Ошибка разбора URI: {e}", "resolved": ""}
+
+
+def get_powershell_exe() -> str:
+    return shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+
+
+def check_wsl_info(distro_name: str) -> dict:
+    if not shutil.which("wsl"):
+        return {
+            "wsl_ok": False,
+            "wsl_ver": "WSL не установлен",
+            "distros": [],
+            "running_distros": [],
+            "vpn_service": "unknown",
+        }
+    ver = "WSL установлен"
+    try:
+        r = subprocess.run(["wsl", "--version"], capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW)
+        txt = r.stdout.decode("utf-16-le", errors="ignore").strip() or r.stdout.decode("utf-8", errors="ignore").strip()
+        first = next((ln.strip() for ln in txt.splitlines() if ln.strip()), "")
+        if first:
+            m = re.search(r"(\d+\.\d+\.\d+(?:\.\d+)?)", first)
+            ver = f"WSL {m.group(1)}" if m else first
+    except Exception:
+        pass
+
+    distros: list[str] = []
+    try:
+        r = subprocess.run(["wsl", "-l", "-q"], capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW)
+        raw = r.stdout.decode("utf-16-le", errors="ignore").replace("\x00", "")
+        distros = [x.strip() for x in raw.splitlines() if x.strip()]
+    except Exception:
+        pass
+
+    running: list[str] = []
+    try:
+        r = subprocess.run(["wsl", "-l", "-q", "--running"], capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW)
+        raw = r.stdout.decode("utf-16-le", errors="ignore").replace("\x00", "")
+        running = [x.strip() for x in raw.splitlines() if x.strip()]
+    except Exception:
+        pass
+
+    vpn_service = "stopped"
+    if distro_name in running:
+        try:
+            r = subprocess.run(
+                ["wsl", "-d", distro_name, "-u", "root", "--", "systemctl", "is-active", "sing-box-claude.service"],
+                capture_output=True,
+                timeout=4,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            st = r.stdout.decode("utf-8", errors="ignore").strip()
+            vpn_service = "active" if st == "active" else (st or "inactive")
+        except Exception:
+            vpn_service = "unknown"
+
+    return {
+        "wsl_ok": True,
+        "wsl_ver": ver,
+        "distros": distros,
+        "running_distros": running,
+        "vpn_service": vpn_service,
+    }
+
+
+def startup_lnk_path() -> Path:
+    appdata = os.environ.get("APPDATA", str(Path.home()))
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "WSL Claude Guard.lnk"
+
+
+def set_windows_autostart(enabled: bool) -> None:
+    lnk = startup_lnk_path()
+    if not enabled:
+        if lnk.exists():
+            lnk.unlink()
+        return
+
+    if getattr(sys, "frozen", False):
+        target = str(Path(sys.executable).resolve())
+    elif (ROOT_DIR / "dist" / "wsl-claude-guard.exe").exists():
+        target = str((ROOT_DIR / "dist" / "wsl-claude-guard.exe").resolve())
+    else:
+        target = str((SRC_DIR / "run-dev.bat").resolve())
+
+    ico = f"{ICON_ICO},0" if ICON_ICO.exists() else ""
+    ps = (
+        "$w = New-Object -ComObject WScript.Shell; "
+        f"$s = $w.CreateShortcut('{str(lnk).replace(chr(39), chr(39)*2)}'); "
+        f"$s.TargetPath = '{target.replace(chr(39), chr(39)*2)}'; "
+        f"$s.WorkingDirectory = '{str(ROOT_DIR).replace(chr(39), chr(39)*2)}'; "
+        + (f"$s.IconLocation = '{ico.replace(chr(39), chr(39)*2)}'; " if ico else "")
+        + "$s.Save()"
+    )
+    subprocess.run([get_powershell_exe(), "-NoProfile", "-Command", ps], creationflags=CREATE_NO_WINDOW, check=False)
+
+
+# ---------------------------------------------------------------------------
+# Backend API для pywebview + системный трей
+# ---------------------------------------------------------------------------
+class GuardBackend:
+    def __init__(self) -> None:
+        self._cfg: dict[str, str] = load_env(ENV_FILE)
+        self._window: webview.Window | None = None
+        self._tray: pystray.Icon | None = None
+        self._busy: bool = False
+        self._quitting: bool = False
+        self._sys_info: dict = {
+            "wsl_ok": None,
+            "wsl_ver": "Проверка WSL…",
+            "distros": [],
+            "running_distros": [],
+            "vpn_service": "checking",
+            "wsl_checking": True,
+        }
+        self._last_trace: dict | None = None
+        self._xray_releases_cache: list[dict[str, str]] | None = None
+        self._eval_queue: queue.Queue[str] = queue.Queue()
+        self._ready = False
+        threading.Thread(target=self._eval_loop, daemon=True).start()
+
+    def _eval_loop(self) -> None:
+        while True:
+            script = self._eval_queue.get()
+            if self._quitting:
+                return
+            if not self._window or not self._ready:
+                continue
+            try:
+                self._window.evaluate_js(script)
+            except Exception:
+                pass
+
+    def _eval(self, fn_name: str, *args) -> None:
+        if not self._window or not self._ready:
+            return
+        encoded = ", ".join(json.dumps(a, ensure_ascii=False) for a in args)
+        self._eval_queue.put(f"window.{fn_name} && window.{fn_name}({encoded})")
+
+    def _notify(self, title: str, message: str) -> None:
+        if self._tray:
+            try:
+                self._tray.notify(message, title)
+            except Exception:
+                pass
+
+    def _js_log(self, text: str, cls: str = "") -> None:
+        clean = ANSI_RE.sub("", text)
+        if not cls:
+            low = clean.lower()
+            if "[gate ok]" in low or "[gate open]" in low or "готово!" in low or clean.startswith("✓"):
+                cls = "log-ok"
+            elif "[gate fail]" in low or "error" in low or "fatal" in low or "ошибка" in low or clean.startswith("✗"):
+                cls = "log-err"
+            elif "warn" in low or "предупреждение" in low:
+                cls = "log-warn"
+        self._eval("_appendLog", clean, cls)
+
+    def _build_state_payload(self) -> dict:
+        self._cfg = load_env(ENV_FILE)
+        img_path = self._cfg.get("WSL_IMAGE", "")
+        return {
+            "cfg": self._cfg,
+            "meta": FIELD_META,
+            "wsl_ok": self._sys_info["wsl_ok"],
+            "wsl_ver": self._sys_info["wsl_ver"],
+            "wsl_checking": self._sys_info.get("wsl_checking", False),
+            "distros": self._sys_info["distros"],
+            "running_distros": self._sys_info.get("running_distros", []),
+            "vpn_service": self._sys_info.get("vpn_service", "unknown"),
+            "last_trace": self._last_trace,
+            "env_exists": ENV_FILE.exists(),
+            "image_exists": bool(img_path and Path(img_path).exists()),
+            "masked_uri": mask_uri(self._cfg.get("VPN_URI", "")),
+            "autostart": startup_lnk_path().exists(),
+            "busy": self._busy,
+        }
+
+    def get_fast_state(self) -> dict:
+        """Мгновенно (<5 мс) отдаёт конфигурацию без вызова wsl.exe — UI рисуется сразу."""
+        self._ready = True
+        return self._build_state_payload()
+
+    def refresh_system_async(self) -> None:
+        """В фоне проверяет WSL, список дистрибутивов и статус sing-box, обновляя UI."""
+        def worker() -> None:
+            info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"))
+            info["wsl_checking"] = False
+            self._sys_info = info
+            self._eval("_renderState", self._build_state_payload())
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def copy_text(self, text: str) -> bool:
+        ps = get_powershell_exe()
+        subprocess.run(
+            [ps, "-NoProfile", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+            input=text.encode("utf-8"),
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+        return True
+
+    def set_field(self, key: str, value: str) -> dict:
+        self._cfg = load_env(ENV_FILE)
+        self._cfg[key] = value
+        save_env(ENV_FILE, self._cfg)
+        st = self._build_state_payload()
+        st["_log"] = f"Сохранено: {key} = {mask_uri(value) if key == 'VPN_URI' else value}"
+        return st
+
+    def set_autostart(self, enabled: bool) -> dict:
+        set_windows_autostart(bool(enabled))
+        st = self._build_state_payload()
+        st["_log"] = f"Автозапуск с Windows 11: {'включён' if enabled else 'отключён'}"
+        return st
+
+    def hide_to_tray(self) -> None:
+        if self._window:
+            self._window.hide()
+
+    def open_readme(self) -> None:
+        if README_HTML.exists():
+            os.startfile(str(README_HTML))
+        else:
+            self._js_log("Файл readme.html не найден рядом со скриптом.", "log-warn")
+
+    def show_window(self) -> None:
+        if self._window:
+            self._window.show()
+            self._window.restore()
+            self.refresh_system_async()
+
+    def pick_wsl_dir(self) -> dict | None:
+        if not self._window:
+            return None
+        cur = self._cfg.get("WSL_DIR", "")
+        init_dir = str(Path(cur).parent) if cur and Path(cur).parent.exists() else str(Path.home())
+        dlg = getattr(getattr(webview, "FileDialog", None), "FOLDER", getattr(webview, "FOLDER_DIALOG", 20))
+        res = self._window.create_file_dialog(dlg, directory=init_dir)
+        if not res:
+            return None
+        chosen = Path(res[0] if isinstance(res, (list, tuple)) else res)
+        distro = self._cfg.get("WSL_DISTRO", "ubuntu-claude")
+        if chosen.name.lower() != distro.lower() and any(chosen.iterdir()):
+            chosen = chosen / distro
+        return self.set_field("WSL_DIR", str(chosen))
+
+    def pick_wsl_image(self) -> dict | None:
+        if not self._window:
+            return None
+        cur = self._cfg.get("WSL_IMAGE", "")
+        init_dir = str(Path(cur).parent) if cur and Path(cur).parent.exists() else str(ROOT_DIR)
+        dlg = getattr(getattr(webview, "FileDialog", None), "OPEN", getattr(webview, "OPEN_DIALOG", 10))
+        res = self._window.create_file_dialog(
+            dlg,
+            directory=init_dir,
+            file_types=("Образы WSL (*.wsl;*.tar.gz;*.tgz;*.tar)", "Все файлы (*.*)"),
+        )
+        if not res:
+            return None
+        return self.set_field("WSL_IMAGE", str(Path(res[0] if isinstance(res, (list, tuple)) else res)))
+
+    def parse_vpn(self, uri: str) -> dict:
+        return inspect_vpn_uri(uri)
+
+    def _calc_install_pct(self, step_idx: int, sub_idx: int) -> int:
+        done_before = sum(len(INSTALL_STEPS[i]["subs"]) for i in range(step_idx))
+        return max(5, min(96, int(((done_before + sub_idx + 0.5) / INSTALL_TOTAL_SUBS) * 100)))
+
+    def _run_bg(
+        self,
+        title: str,
+        cmd: list[str],
+        kind: str = "generic",
+        refresh_after: bool = False,
+        notify_done: bool = False,
+    ) -> None:
+        if self._busy:
+            self._js_log("Дождитесь завершения текущей операции…", "log-warn")
+            return
+
+        def worker() -> None:
+            self._busy = True
+            steps = INSTALL_STEPS if kind == "install" else []
+            step_idx = 0
+            sub_idx = 0
+            found_trace: dict | None = None
+            last_err_line = ""
+
+            self._eval("_onTaskStart", {"title": title, "kind": kind, "steps": steps})
+            self._js_log(f"--- {title} ---", "log-info")
+            try:
+                sub_env = dict(os.environ)
+                sub_env["WSL_UTF8"] = "1"
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=str(ROOT_DIR),
+                    env=sub_env,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    line = ANSI_RE.sub("", raw_line).rstrip("\r\n")
+
+                    # Явные маркеры этапов [STEP s.sub] (не путаются с выводом apt-get)
+                    if kind == "install":
+                        sm = STEP_MARKER_RE.search(line)
+                        if sm:
+                            s_i = max(0, min(len(INSTALL_STEPS) - 1, int(sm.group(1)) - 1))
+                            sub_i = max(0, min(len(INSTALL_STEPS[s_i]["subs"]) - 1, int(sm.group(2)) - 1))
+                            step_idx, sub_idx = s_i, sub_i
+                            self._eval(
+                                "_onTaskProgress",
+                                {
+                                    "step": step_idx,
+                                    "sub": sub_idx,
+                                    "label": f"{INSTALL_STEPS[step_idx]['title']} — {INSTALL_STEPS[step_idx]['subs'][sub_idx]}",
+                                    "pct": self._calc_install_pct(step_idx, sub_idx),
+                                },
+                            )
+                            continue
+
+                    self._js_log(line)
+
+                    # Перехватываем [GATE OK] для живого индикатора VPN в шапке
+                    m = GATE_OK_RE.search(line)
+                    if m:
+                        found_trace = {"ip": m.group(1), "loc": m.group(2), "colo": m.group(3) or ""}
+                        self._last_trace = found_trace
+                        self._sys_info["vpn_service"] = "active"
+
+                    if "[GATE FAIL]" in line or "FATAL" in line or "Exception:" in line:
+                        last_err_line = line
+
+                rc = proc.wait()
+                ok = rc == 0
+                if ok:
+                    self._js_log(f"Готово: {title} (код 0)", "log-ok")
+                else:
+                    self._js_log(f"Ошибка: {title} завершилось с кодом {rc}", "log-err")
+
+                if refresh_after:
+                    info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"))
+                    info["wsl_checking"] = False
+                    self._sys_info = info
+
+                summary = self._build_completion_summary(kind, ok, rc, found_trace, last_err_line)
+                self._eval(
+                    "_onTaskEnd",
+                    {
+                        "ok": ok,
+                        "code": rc,
+                        "title": title,
+                        "kind": kind,
+                        "summary": summary,
+                        "trace": found_trace,
+                    },
+                )
+                self._eval("_renderState", self._build_state_payload())
+
+                if notify_done:
+                    self._notify(
+                        "WSL Claude Guard — готово" if ok else "WSL Claude Guard — ошибка",
+                        summary,
+                    )
+            except Exception as e:
+                self._js_log(f"Ошибка запуска: {e}", "log-err")
+                self._eval(
+                    "_onTaskEnd",
+                    {
+                        "ok": False,
+                        "code": -1,
+                        "title": title,
+                        "kind": kind,
+                        "summary": str(e),
+                        "trace": None,
+                    },
+                )
+            finally:
+                self._busy = False
+                self._eval("_renderState", self._build_state_payload())
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _build_completion_summary(
+        self, kind: str, ok: bool, rc: int, trace: dict | None, last_err: str
+    ) -> str:
+        if not ok:
+            return last_err or f"Операция завершилась с кодом {rc}. Подробности в журнале ниже."
+        if kind == "install":
+            ip_txt = f" Выходной IP: {trace['ip']} ({trace['loc']})." if trace else ""
+            return f"Дистрибутив {self._cfg['WSL_DISTRO']} установлен и настроен.{ip_txt} Можно запускать Claude Desktop или Opera EN-US."
+        if kind == "status":
+            if trace:
+                colo = f", {trace['colo']}" if trace.get("colo") else ""
+                return f"VPN защищён и работает: {trace['ip']} ({trace['loc']}{colo})."
+            return "Статус обновлён. Проверьте детали в журнале ниже."
+        if kind == "vpn":
+            if trace:
+                return f"Настройки VPN применены. Выходной IP: {trace['ip']} ({trace['loc']})."
+            return "Настройки VPN применены."
+        if kind == "xray":
+            return f"Установлено ядро Xray-core ({self._cfg.get('XRAY_VERSION', 'latest')}) и перезапущен VPN."
+        if kind == "dns":
+            return f"DNS обновлён ({self._cfg.get('DNS_SERVER', '')}) и sing-box перезапущен."
+        if kind == "ports":
+            return f"Проброс портов обновлён ({self._cfg.get('FORWARD_PORTS') or 'выключен'})."
+        if kind == "shortcuts":
+            return "Ярлыки (.lnk) созданы в папке lnk\\ рядом со скриптом."
+        if kind == "desktop":
+            return "Команда запуска Claude Desktop выполнена."
+        if kind == "opera":
+            return "Окно Opera EN-US запущено внутри изолированного claude-vpn."
+        return "Операция успешно завершена."
+
+    def _sync_env_cmd(self, extra_bash: str) -> list[str]:
+        win_env = str(ENV_FILE.resolve())
+        wsl_env = f"/mnt/{win_env[0].lower()}{win_env[2:].replace(chr(92), '/')}"
+        bash_cmd = (
+            f"cp '{wsl_env}' /etc/claude-guard/config.env && "
+            "sed -i 's/\\r$//' /etc/claude-guard/config.env && "
+            + extra_bash
+        )
+        return ["wsl", "-d", self._cfg["WSL_DISTRO"], "-u", "root", "--", "bash", "-c", bash_cmd]
+
+    def save_vpn(self, payload: dict, apply_now: bool) -> dict:
+        self._cfg = load_env(ENV_FILE)
+        old_xray = self._cfg.get("XRAY_VERSION", "latest")
+        for k, v in payload.items():
+            self._cfg[k] = v
+        new_xray = (self._cfg.get("XRAY_VERSION") or "latest").strip()
+        if new_xray != "latest" and not new_xray.startswith("v"):
+            new_xray = "v" + new_xray
+        self._cfg["XRAY_VERSION"] = new_xray
+        save_env(ENV_FILE, self._cfg)
+        self._js_log(
+            f"VPN сохранён: server={self._cfg['VPN_SERVER_IP'] or 'auto'}, expected={self._cfg['EXPECTED_IP'] or 'any'}/{self._cfg['EXPECTED_LOC']}, xray={new_xray}",
+            "log-ok",
+        )
+        st = self._build_state_payload()
+        if apply_now and self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
+            win_gate = str((SRC_DIR / "scripts" / "claude-gate.sh").resolve())
+            wsl_gate = f"/mnt/{win_gate[0].lower()}{win_gate[2:].replace(chr(92), '/')}"
+            xray_step = (
+                f"/usr/local/bin/claude-gate.sh install-xray '{new_xray}' && "
+                if new_xray != old_xray
+                else ""
+            )
+            extra = (
+                f"cp '{wsl_gate}' /usr/local/bin/claude-gate.sh && "
+                "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh && "
+                "chmod +x /usr/local/bin/claude-gate.sh && "
+                "python3 /usr/local/bin/render-singbox.py && "
+                + xray_step
+                + "if [ \"$(cat /etc/claude-guard/transport.mode 2>/dev/null)\" = 'xray' ]; then "
+                "systemctl restart xray-claude.service; else systemctl stop xray-claude.service 2>/dev/null || true; fi && "
+                "systemctl restart sing-box-claude.service && "
+                "/usr/local/bin/claude-gate.sh status"
+            )
+            self._run_bg("Применение настроек VPN", self._sync_env_cmd(extra), kind="vpn", refresh_after=True, notify_done=True)
+        return st
+
+    def get_xray_releases(self) -> list[dict[str, str]]:
+        """Возвращает список релизов XTLS/Xray-core (из GitHub API с кэшем и офлайн-фоллбэком)."""
+        if self._xray_releases_cache is not None:
+            return self._xray_releases_cache
+
+        items: list[dict[str, str]] = [
+            {"tag": "latest", "label": "latest — последний стабильный релиз (по умолчанию)"}
+        ]
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/XTLS/Xray-core/releases?per_page=20",
+                headers={"User-Agent": "wsl-claude-guard/1.0", "Accept": "application/vnd.github+json"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            for rel in data:
+                tag = str(rel.get("tag_name") or "").strip()
+                if not tag:
+                    continue
+                pub = str(rel.get("published_at") or "")[:10]
+                pre = " [pre]" if rel.get("prerelease") else ""
+                items.append({"tag": tag, "label": f"{tag}{pre}" + (f"  ({pub})" if pub else "")})
+            if len(items) > 1:
+                self._xray_releases_cache = items
+                return items
+        except Exception:
+            pass
+
+        # Фоллбэк, если GitHub API недоступен или лимит исчерпан
+        fallback = ["v26.9.8", "v25.10.15", "v25.8.3", "v25.6.8", "v25.3.6", "v24.12.31", "v24.11.30", "v1.8.24"]
+        for tag in fallback:
+            items.append({"tag": tag, "label": f"{tag}  (список по умолчанию)"})
+        return items
+
+    def save_xray_version(self, ver: str, apply_now: bool) -> dict:
+        ver = (ver or "latest").strip()
+        if ver != "latest" and not ver.startswith("v"):
+            ver = "v" + ver
+        st = self.set_field("XRAY_VERSION", ver)
+        if apply_now and self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
+            win_gate = str((SRC_DIR / "scripts" / "claude-gate.sh").resolve())
+            wsl_gate = f"/mnt/{win_gate[0].lower()}{win_gate[2:].replace(chr(92), '/')}"
+            extra = (
+                f"cp '{wsl_gate}' /usr/local/bin/claude-gate.sh && "
+                "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh && "
+                "chmod +x /usr/local/bin/claude-gate.sh && "
+                f"/usr/local/bin/claude-gate.sh install-xray '{ver}'"
+            )
+            self._run_bg(f"Установка Xray-core ({ver})", self._sync_env_cmd(extra), kind="xray", refresh_after=True, notify_done=True)
+        return st
+
+    def save_dns(self, dns_val: str) -> dict:
+        st = self.set_field("DNS_SERVER", dns_val)
+        if self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
+            extra = (
+                "python3 /usr/local/bin/render-singbox.py && "
+                "systemctl restart sing-box-claude.service && "
+                "/usr/local/bin/claude-gate.sh status"
+            )
+            self._run_bg(f"Применение DNS ({dns_val})", self._sync_env_cmd(extra), kind="dns", refresh_after=True)
+        return st
+
+    def save_ports(self, ports_val: str) -> dict:
+        st = self.set_field("FORWARD_PORTS", ports_val)
+        if self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
+            extra = "systemctl restart claude-portfwd.service && systemctl status claude-portfwd.service --no-pager -n 5"
+            self._run_bg(f"Обновление проброса портов ({ports_val or 'выкл'})", self._sync_env_cmd(extra), kind="ports")
+        return st
+
+    def download_ubuntu(self) -> None:
+        if self._busy:
+            self._js_log("Дождитесь завершения текущей операции…", "log-warn")
+            return
+
+        def worker() -> None:
+            self._busy = True
+            target_dir = Path(self._cfg["WSL_DIR"]).parent if self._cfg.get("WSL_DIR") else ROOT_DIR
+            target_dir.mkdir(parents=True, exist_ok=True)
+            dest = target_dir / UBUNTU_2404_FILENAME
+            self._eval("_onTaskStart", {"title": "Загрузка Ubuntu 24.04 LTS", "kind": "download", "steps": []})
+            self._js_log(f"Скачиваю официальный образ Ubuntu 24.04 LTS в {dest}…", "log-info")
+            try:
+                req = urllib.request.Request(UBUNTU_2404_URL, headers={"User-Agent": "wsl-claude-setup/1.0"})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    done = 0
+                    last_pct = -1
+                    tmp = dest.with_suffix(".part")
+                    with open(tmp, "wb") as out:
+                        while True:
+                            chunk = resp.read(512 * 1024)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            done += len(chunk)
+                            if total:
+                                pct = int(done * 100 / total)
+                                if pct != last_pct:
+                                    last_pct = pct
+                                    lbl = f"Загрузка: {pct}% ({done / 1048576:.0f} / {total / 1048576:.0f} МБ)"
+                                    self._eval("_onTaskProgress", {"step": 0, "label": lbl, "pct": pct})
+                                    if pct % 10 == 0:
+                                        self._js_log("  " + lbl)
+                    tmp.replace(dest)
+                self.set_field("WSL_IMAGE", str(dest))
+                self._js_log("Образ Ubuntu 24.04 LTS скачан!", "log-ok")
+                self._eval(
+                    "_onTaskEnd",
+                    {
+                        "ok": True,
+                        "code": 0,
+                        "title": "Загрузка Ubuntu 24.04 LTS",
+                        "kind": "download",
+                        "summary": f"Образ сохранён в {dest}. Теперь можно запускать установку.",
+                        "trace": None,
+                    },
+                )
+                self._notify("WSL Claude Guard", "Образ Ubuntu 24.04 LTS загружен.")
+            except Exception as e:
+                self._js_log(f"Ошибка скачивания: {e}", "log-err")
+                self._eval(
+                    "_onTaskEnd",
+                    {
+                        "ok": False,
+                        "code": 1,
+                        "title": "Загрузка Ubuntu 24.04 LTS",
+                        "kind": "download",
+                        "summary": f"Не удалось скачать образ: {e}",
+                        "trace": None,
+                    },
+                )
+            finally:
+                self._busy = False
+                self._eval("_renderState", self._build_state_payload())
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def run_install(self) -> None:
+        self._cfg = load_env(ENV_FILE)
+        if not self._cfg.get("VPN_URI") or "REPLACE_" in self._cfg.get("VPN_URI", ""):
+            self._eval(
+                "_onTaskEnd",
+                {
+                    "ok": False,
+                    "code": 1,
+                    "title": "Не задана VPN-ссылка",
+                    "kind": "validation",
+                    "summary": "Сначала нажмите «VPN» и вставьте вашу ссылку vless:// или hysteria2://.",
+                    "trace": None,
+                },
+            )
+            return
+        save_env(ENV_FILE, self._cfg)
+        ps = get_powershell_exe()
+        self._run_bg(
+            f"Установка / обновление {self._cfg['WSL_DISTRO']}",
+            [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SRC_DIR / "install.ps1")],
+            kind="install",
+            refresh_after=True,
+            notify_done=True,
+        )
+
+    def run_desktop(self) -> None:
+        ps = get_powershell_exe()
+        self._run_bg(
+            "Запуск Claude Desktop (WSLg)",
+            [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SRC_DIR / "start-claude.ps1")],
+            kind="desktop",
+        )
+
+    def run_opera(self) -> None:
+        self._cfg = load_env(ENV_FILE)
+        self._run_bg(
+            "Запуск Opera EN-US внутри claude-vpn",
+            ["wsl", "-d", self._cfg["WSL_DISTRO"], "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "opera"],
+            kind="opera",
+        )
+
+    def run_bash(self) -> None:
+        self._cfg = load_env(ENV_FILE)
+        distro = self._cfg["WSL_DISTRO"]
+        wt = shutil.which("wt")
+        if wt:
+            subprocess.Popen([wt, "-d", str(ROOT_DIR), "wsl", "-d", distro, "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "shell"])
+        else:
+            subprocess.Popen(["wsl", "-d", distro, "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "shell"])
+        self._js_log(f"Открыт терминал Zsh/Bash внутри {distro} / claude-vpn", "log-info")
+
+    def run_status(self) -> None:
+        ps = get_powershell_exe()
+        self._run_bg(
+            "Проверка VPN, trace и лога мини-ТСПУ",
+            [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SRC_DIR / "status.ps1")],
+            kind="status",
+            refresh_after=True,
+        )
+
+    def make_shortcuts(self, also_desktop: bool) -> None:
+        ps = get_powershell_exe()
+        cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SRC_DIR / "create-shortcuts.ps1")]
+        if also_desktop:
+            cmd.append("-AlsoDesktop")
+        self._run_bg("Создание Windows-ярлыков (.lnk)", cmd, kind="shortcuts")
+
+    def reset_id(self, with_opera: bool) -> None:
+        self._cfg = load_env(ENV_FILE)
+        distro = self._cfg["WSL_DISTRO"]
+        args = "reset-id --with-opera" if with_opera else "reset-id"
+        bash_cmd = f"/usr/local/bin/claude-gate.sh {args}"
+
+        def worker() -> None:
+            self._busy = True
+            self._eval("_onTaskStart", {"title": "Очистка .claude и сброс machine-id", "kind": "reset", "steps": []})
+            self._js_log("--- Очистка .claude и сброс machine-id ---", "log-info")
+            try:
+                r = subprocess.run(
+                    ["wsl", "-d", distro, "-u", "root", "--", "bash", "-c", bash_cmd],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                for ln in (r.stdout + "\n" + r.stderr).splitlines():
+                    if ln.strip():
+                        self._js_log(ln)
+                subprocess.run(["wsl", "--terminate", distro], creationflags=CREATE_NO_WINDOW, check=False)
+                self._last_trace = None
+                self._sys_info = check_wsl_info(distro)
+                self._sys_info["wsl_checking"] = False
+                summary = f"Данные очищены, machine-id перегенерирован, дистрибутив {distro} перезапущен."
+                self._js_log(summary, "log-ok")
+                self._eval("_onTaskEnd", {"ok": True, "code": 0, "title": "Сброс ID", "kind": "reset", "summary": summary, "trace": None})
+                self._notify("WSL Claude Guard", summary)
+            except Exception as e:
+                self._js_log(f"Ошибка сброса: {e}", "log-err")
+                self._eval("_onTaskEnd", {"ok": False, "code": 1, "title": "Сброс ID", "kind": "reset", "summary": str(e), "trace": None})
+            finally:
+                self._busy = False
+                self._eval("_renderState", self._build_state_payload())
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def quit_app(self) -> None:
+        self._quitting = True
+        if self._tray:
+            try:
+                self._tray.stop()
+            except Exception:
+                pass
+        if self._window:
+            try:
+                self._window.destroy()
+            except Exception:
+                pass
+
+
+def build_tray_icon(backend: GuardBackend) -> pystray.Icon:
+    if ICON_PNG.exists():
+        img = Image.open(ICON_PNG).convert("RGBA").resize((64, 64), Image.LANCZOS)
+    elif ICON_ICO.exists():
+        img = Image.open(ICON_ICO).convert("RGBA").resize((64, 64), Image.LANCZOS)
+    else:
+        img = Image.new("RGBA", (64, 64), (217, 119, 87, 255))
+
+    def _on_status(icon, item) -> None:
+        backend.show_window()
+        backend.run_status()
+
+    menu = pystray.Menu(
+        pystray.MenuItem("Открыть WSL Claude Guard", lambda i, it: backend.show_window(), default=True),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Claude Desktop", lambda i, it: backend.run_desktop()),
+        pystray.MenuItem("Opera EN-US", lambda i, it: backend.run_opera()),
+        pystray.MenuItem("Bash (claude-vpn)", lambda i, it: backend.run_bash()),
+        pystray.MenuItem("Проверить статус VPN", _on_status),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Выход", lambda i, it: backend.quit_app()),
+    )
+    return pystray.Icon("wsl-claude-guard", img, APP_TITLE, menu)
+
+
+def main() -> None:
+    setup_win32_appid()
+    backend = GuardBackend()
+    start_hidden = backend._cfg.get("START_MINIMIZED") == "1" and ENV_FILE.exists()
+
+    html_content = UI_HTML.read_text(encoding="utf-8")
+    icon_url = build_small_icon_data_url(ICON_PNG)
+    html_content = html_content.replace("__ICON_DATA_URL__", icon_url)
+    window = webview.create_window(
+        APP_TITLE,
+        html=html_content,
+        js_api=backend,
+        width=1120,
+        height=760,
+        min_size=(940, 600),
+        background_color="#202020",
+        hidden=start_hidden,
+    )
+    backend._window = window
+
+    def on_closing() -> bool:
+        if backend._quitting:
+            return True
+        if backend._cfg.get("TRAY_ON_CLOSE", "1") == "1":
+            window.hide()
+            return False
+        backend._quitting = True
+        if backend._tray:
+            try:
+                backend._tray.stop()
+            except Exception:
+                pass
+        return True
+
+    window.events.closing += on_closing
+
+    def on_started() -> None:
+        time.sleep(0.25)
+        apply_win32_window_style(APP_TITLE, ICON_ICO)
+        tray = build_tray_icon(backend)
+        backend._tray = tray
+        threading.Thread(target=tray.run, daemon=True).start()
+
+    webview.start(on_started, gui="edgechromium" if sys.platform == "win32" else None)
+
+
+if __name__ == "__main__":
+    main()

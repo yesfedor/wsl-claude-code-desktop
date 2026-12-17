@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>WSL Claude Guard — Инструкция</title>
+<style>
+  :root {
+    --win-bg: #202020;
+    --surface: #272727;
+    --surface-2: #2d2d2d;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f3f3f3;
+    --text-sec: #b2b2b2;
+    --text-ter: #858585;
+    --accent: #d97757;
+    --accent-hover: #e28668;
+    --ok: #6ccb5f;
+    --ok-bg: #1e2e20;
+    --ok-border: rgba(108, 203, 95, 0.28);
+    --info: #60cdff;
+    --info-bg: #1e2a33;
+    --info-border: rgba(96, 205, 255, 0.25);
+    --warn: #f5c969;
+    --warn-bg: #332c19;
+    --warn-border: rgba(245, 201, 105, 0.25);
+    --radius: 8px;
+    --radius-sm: 5px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: var(--win-bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+
+  .wrap {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 32px 20px 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+
+  /* Header */
+  .hero {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 20px 22px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .hero img {
+    width: 54px;
+    height: 54px;
+    border-radius: 12px;
+    flex-shrink: 0;
+  }
+  .hero h1 {
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .hero p {
+    color: var(--text-sec);
+    margin-top: 4px;
+    font-size: 13.5px;
+  }
+
+  /* Section */
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  h2 {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  h2 svg {
+    width: 17px;
+    height: 17px;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  /* Cards */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 12px;
+  }
+  .card h3 {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(217, 119, 87, 0.16);
+    color: var(--accent);
+    border: 1px solid rgba(217, 119, 87, 0.35);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .badge.ok {
+    background: var(--ok-bg);
+    color: var(--ok);
+    border-color: var(--ok-border);
+  }
+  .card p, .card li {
+    color: var(--text-sec);
+    font-size: 13.5px;
+  }
+  .card ul {
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 6px;
+  }
+
+  /* InfoBar */
+  .infobar {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    border: 1px solid var(--info-border);
+    background: var(--info-bg);
+    font-size: 13px;
+    color: var(--text-sec);
+  }
+  .infobar.warn {
+    border-color: var(--warn-border);
+    background: var(--warn-bg);
+  }
+  .infobar.ok {
+    border-color: var(--ok-border);
+    background: var(--ok-bg);
+  }
+  .infobar strong { color: var(--text); }
+  .infobar svg {
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+
+  /* Steps */
+  .steps {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .step {
+    display: flex;
+    gap: 14px;
+    padding: 14px 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .step-num {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(217, 119, 87, 0.16);
+    border: 1px solid rgba(217, 119, 87, 0.45);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .step-body h3 {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 4px;
+  }
+  .step-body p {
+    color: var(--text-sec);
+    font-size: 13.5px;
+  }
+
+  /* Code / Command box */
+  .cmd-box {
+    margin-top: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #141414;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px 8px 12px;
+  }
+  .cmd-box code {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 12px;
+    color: #9cdcfe;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .copy-btn {
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 4px 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.1s;
+  }
+  .copy-btn:hover { background: #383838; }
+  .copy-btn.copied { color: var(--ok); border-color: var(--ok-border); }
+
+  code.inline {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 12.5px;
+    background: #181818;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 6px;
+    color: #e6e6e6;
+  }
+
+  /* Buttons Guide */
+  .btn-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 8px;
+  }
+  .btn-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 11px 13px;
+  }
+  .btn-card strong {
+    display: block;
+    font-size: 13.5px;
+    color: var(--text);
+    margin-bottom: 3px;
+  }
+  .btn-card span {
+    font-size: 12.5px;
+    color: var(--text-sec);
+  }
+
+  /* Collapsible FAQ (Win11 Expander style) */
+  details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  summary {
+    list-style: none;
+    padding: 12px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: background 0.1s;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: rgba(255, 255, 255, 0.03); }
+  summary::after {
+    content: "▾";
+    color: var(--text-ter);
+    font-size: 14px;
+    transition: transform 0.15s;
+  }
+  details[open] summary::after { transform: rotate(180deg); }
+  .faq-body {
+    padding: 0 16px 14px;
+    color: var(--text-sec);
+    font-size: 13.5px;
+    border-top: 1px solid var(--border);
+    padding-top: 11px;
+  }
+
+  a { color: var(--info); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  footer {
+    text-align: center;
+    color: var(--text-ter);
+    font-size: 12px;
+    padding-top: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- Header -->
+  <header class="hero">
+    <img src="src/assets/app.png" alt="WSL Claude Guard" onerror="this.style.display='none'" />
+    <div>
+      <h1>WSL Claude Guard — простая инструкция</h1>
+      <p>Изолированный запуск <b>Claude Desktop</b> и английской <b>Opera</b> на Windows 11. Весь трафик идёт строго через ваш VPN, реальный IP и часовой пояс не утекают, а если VPN упадёт — интернет внутри просто отключится.</p>
+    </div>
+  </header>
+
+  <!-- 1. Как открыть программу -->
+  <section>
+    <h2>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z"/></svg>
+      1. Как открыть программу
+    </h2>
+
+    <div class="card">
+      <h3><span>Сборка и первый запуск</span> <span class="badge ok">1 клик</span></h3>
+      <p>Один раз дважды нажмите на <code class="inline">build.bat</code> в папке программы.</p>
+      <ul>
+        <li>Если на компьютере нет <code class="inline">uv</code> — скрипт сам установит его за ~10 секунд (ни Python, ни других программ ставить вручную не нужно).</li>
+        <li>Соберётся автономная программа <code class="inline">dist\wsl-claude-guard.exe</code>, а прямо в корне папки появится ярлык <code class="inline">WSL Claude Guard</code> (и окно спросит, добавить ли его на Рабочий стол).</li>
+        <li>Дальше просто открывайте ярлык <code class="inline">WSL Claude Guard</code> — повторно запускать <code class="inline">build.bat</code> нужно только после обновления файлов программы.</li>
+      </ul>
+    </div>
+
+    <div class="infobar warn">
+      <svg viewBox="0 0 16 16" fill="none" stroke="#f5c969" stroke-width="1.6" stroke-linecap="round"><path d="M8 2.2 14.2 13H1.8L8 2.2ZM8 6.3v3.2M8 11.3h.01"/></svg>
+      <div>
+        <strong>Если вверху окна написано «WSL не найден»:</strong> откройте PowerShell от имени администратора, выполните команду ниже и один раз перезагрузите компьютер (нужна Windows 11).
+        <div class="cmd-box" style="margin-top:8px">
+          <code>wsl --install --no-distribution</code>
+          <button class="copy-btn" onclick="copyCmd(this)">Копировать</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Первая настройка за 4 шага -->
+  <section>
+    <h2>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M5.5 8.2 7.2 9.9 10.8 6.3"/></svg>
+      2. Первая настройка (делается 1 раз)
+    </h2>
+
+    <div class="steps">
+      <div class="step">
+        <div class="step-num">1</div>
+        <div class="step-body">
+          <h3>Вставьте вашу VPN-ссылку</h3>
+          <p>В программе нажмите кнопку <b>VPN</b> и вставьте ссылку <code class="inline">vless://...</code> (или <code class="inline">hysteria2://...</code>) из v2rayN / Hiddify. Нажмите <b>Разобрать URI</b> — входной IP сервера заполнится автоматически.</p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <h3>Укажите ожидаемый выходной IP (защита от утечки)</h3>
+          <p>Включите ваш VPN в обычном браузере и откройте <a href="https://claude.ai/cdn-cgi/trace" target="_blank" rel="noreferrer">https://claude.ai/cdn-cgi/trace</a>. Скопируйте значения из строк <code class="inline">ip=...</code> и <code class="inline">loc=...</code> (например <code class="inline">US</code>) в поля <b>EXPECTED_IP</b> и <b>EXPECTED_LOC</b> окна <b>VPN</b> и нажмите <b>Сохранить</b>.</p>
+          <p style="margin-top:5px"><i>Совет:</i> если ваш сервер работает на старой версии VLESS, в этом же окне можно выбрать конкретную версию ядра <b>Xray-core</b> из списка.</p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <h3>Проверьте образ Ubuntu</h3>
+          <p>В таблице параметров найдите строку <b>Образ Ubuntu</b>. Если рядом написано <i>«нет файла»</i> — нажмите кнопку <b>Скачать 24.04</b> (образ загрузится автоматически) или <b>Обзор…</b>, если файл уже есть на диске.</p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">4</div>
+        <div class="step-body">
+          <h3>Нажмите «Установить» и дождитесь зелёного баннера</h3>
+          <p>Первая установка длится около <b>3–5 минут</b>: прогресс-бар вверху покажет все 4 шага. Когда появится зелёное уведомление <b>«Установка завершена»</b> — всё готово к работе! Больше нажимать «Установить» не нужно.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Ежедневное использование -->
+  <section>
+    <h2>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>
+      3. Кнопки на каждый день
+    </h2>
+
+    <div class="btn-list">
+      <div class="btn-card">
+        <strong>Claude Desktop</strong>
+        <span>Открывает обычное окно Claude на рабочем столе Windows (внутри защищённого VPN).</span>
+      </div>
+      <div class="btn-card">
+        <strong>Opera EN-US</strong>
+        <span>Английская Opera без утечки WebRTC и геолокации — для логина в Claude и проверки IP.</span>
+      </div>
+      <div class="btn-card">
+        <strong>Статус VPN</strong>
+        <span>Показывает, активны ли Xray/sing-box и какой IP/страна видны сайту claude.ai.</span>
+      </div>
+      <div class="btn-card">
+        <strong>Ярлыки</strong>
+        <span>Создаёт удобные ярлыки <code class="inline">claude.lnk</code> и <code class="inline">opera.lnk</code> в папке <code class="inline">lnk\</code> и на Рабочем столе.</span>
+      </div>
+      <div class="btn-card">
+        <strong>Сворачивание в трей</strong>
+        <span>Нажатие на <b>×</b> прячет окно в трей рядом с часами. ПКМ по иконке — быстрый запуск Claude и Opera.</span>
+      </div>
+      <div class="btn-card">
+        <strong>Сброс ID</strong>
+        <span>Очищает данные <code class="inline">.claude</code> и генерирует новый системный ID, если нужно начать с чистого листа.</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Частые вопросы -->
+  <section>
+    <h2>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.7c0 1.1-1.6 1.4-1.6 2.4M8 11.7h.01"/></svg>
+      4. Частые вопросы
+    </h2>
+
+    <details>
+      <summary>Если VPN упадёт или сменит IP — мой реальный адрес утечёт?</summary>
+      <div class="faq-body">
+        Нет. Среда внутри WSL физически не имеет прямого выхода в сеть вашего провайдера. Перед каждым запуском проверяется <code class="inline">claude.ai/cdn-cgi/trace</code> — если IP или страна не совпадают с ожидаемыми, сеть внутри остаётся полностью закрытой.
+      </div>
+    </details>
+
+    <details>
+      <summary>VPN не подключается, хотя в v2rayN на Windows ссылка работает</summary>
+      <div class="faq-body">
+        Чаще всего причина — несовместимость версий VLESS/Reality на сервере. Откройте в таблице строку <b>Версия ядра VLESS (Xray)</b> (или окно <b>VPN</b>), выберите в выпадающем списке более старую версию Xray-core (например <code class="inline">v25.10.15</code>) и нажмите <b>Сохранить и установить</b> — ядро обновится за пару секунд без переустановки Ubuntu.
+      </div>
+    </details>
+
+    <details>
+      <summary>При первом открытии программы вверху висит «Проверка WSL…»</summary>
+      <div class="faq-body">
+        Это нормально: Windows 11 пробуждает службу WSL в фоне, обычно это занимает 1–5 секунд. Как только проверка завершится, появятся зелёные статусы и активные кнопки запуска.
+      </div>
+    </details>
+
+    <details>
+      <summary>Как открыть в обычном браузере Windows сайт, который запустил Claude (localhost:3000)?</summary>
+      <div class="faq-body">
+        Порты <code class="inline">3000, 5173, 8000, 8080</code> проброшены автоматически. Если нужен другой порт — нажмите <b>Порты</b>, допишите его через запятую и нажмите <b>Сохранить и применить</b>. Защиту VPN это не ослабляет.
+      </div>
+    </details>
+
+    <details>
+      <summary>Нужно ли снова нажимать «Обновить» каждый день?</summary>
+      <div class="faq-body">
+        Нет. После установки достаточно нажимать только <b>Claude Desktop</b> или <b>Opera EN-US</b> (или запускать их прямо из трея / ярлыков). Кнопка <b>Обновить</b> нужна лишь тогда, когда вы обновили файлы самой программы из репозитория.
+      </div>
+    </details>
+  </section>
+
+  <footer>WSL Claude Guard · Windows 11</footer>
+</div>
+
+<script>
+function copyCmd(btn) {
+  const code = btn.parentElement.querySelector('code').innerText;
+  navigator.clipboard.writeText(code).then(() => {
+    const old = btn.textContent;
+    btn.textContent = 'Скопировано';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = old; btn.classList.remove('copied'); }, 1600);
+  });
+}
+</script>
+</body>
+</html>
