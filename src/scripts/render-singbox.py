@@ -175,9 +175,10 @@ def build_xray_vless_config(uri: str, override_ip: str = "") -> tuple[dict, str]
                     "auth": "noauth",
                     "udp": True,
                 },
+                # Не включаем destOverride: иначе Xray подменяет реальный IP сайтов с Cloudflare ECH
+                # (например cleanip.io) на внешний SNI cloudflare-ech.com -> Cloudflare Error 1034!
                 "sniffing": {
-                    "enabled": True,
-                    "destOverride": ["http", "tls", "quic"],
+                    "enabled": False,
                 },
             }
         ],
@@ -315,6 +316,11 @@ def build_singbox_config(env: dict, use_xray: bool, direct_outbound: dict | None
         },
         "dns": {
             "servers": [dns_server_cfg],
+            # Отвечаем пустым NOERROR на HTTPS/SVCB-записи: отключает ECH (cloudflare-ech.com),
+            # из-за которого серверный/клиентский sniffing VPN даёт Cloudflare Error 1034.
+            "rules": [
+                {"query_type": ["HTTPS", "SVCB"], "action": "predefined", "rcode": "NOERROR"},
+            ],
             "strategy": "ipv4_only",
             "disable_cache": False,
         },

@@ -543,6 +543,8 @@ GUI_NOISE_PATTERNS = (
     "dbus-daemon[",
     "libva error",
     "mesa:",
+    "spiregistry",
+    "pw.conf",
 )
 
 
@@ -1180,6 +1182,8 @@ class GuardBackend:
         if apply_now and self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
             win_gate = str((SRC_DIR / "scripts" / "claude-gate.sh").resolve())
             wsl_gate = f"/mnt/{win_gate[0].lower()}{win_gate[2:].replace(chr(92), '/')}"
+            win_render = str((SRC_DIR / "scripts" / "render-singbox.py").resolve())
+            wsl_render = f"/mnt/{win_render[0].lower()}{win_render[2:].replace(chr(92), '/')}"
             xray_step = (
                 f"/usr/local/bin/claude-gate.sh install-xray '{new_xray}' && "
                 if new_xray != old_xray
@@ -1187,8 +1191,9 @@ class GuardBackend:
             )
             extra = (
                 f"cp '{wsl_gate}' /usr/local/bin/claude-gate.sh && "
-                "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh && "
-                "chmod +x /usr/local/bin/claude-gate.sh && "
+                f"cp '{wsl_render}' /usr/local/bin/render-singbox.py && "
+                "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py && "
+                "chmod +x /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py && "
                 "python3 /usr/local/bin/render-singbox.py && "
                 + xray_step
                 + "if [ \"$(cat /etc/claude-guard/transport.mode 2>/dev/null)\" = 'xray' ]; then "
