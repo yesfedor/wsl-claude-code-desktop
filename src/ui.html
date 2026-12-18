@@ -109,12 +109,12 @@
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 9px;
+    gap: 5px;
+    padding: 3px 8px;
     border-radius: var(--radius-sm);
     background: var(--surface);
     border: 1px solid var(--border);
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-sec);
     white-space: nowrap;
   }
@@ -643,6 +643,8 @@
   .log-err  { color: #ff8a95; }
   .log-warn { color: #f5c969; }
   .log-info { color: #60cdff; }
+  .log-noise { color: #6f6f6f; display: none; }
+  #log-box.show-noise .log-noise { display: block; }
 
   /* ── Win11 ContentDialog Modals ─────────────────────────────── */
   .backdrop {
@@ -1104,6 +1106,7 @@
         <span>Журнал операций</span>
       </div>
       <div class="log-actions">
+        <button id="btn-toggle-noise" class="subtle sm" title="Показать или скрыть технический шум Chromium / WebGL / D-Bus" onclick="toggleGuiNoise()">Подробный лог</button>
         <button id="btn-expand-log" class="subtle sm" onclick="toggleExpander()">Свернуть параметры</button>
         <button class="subtle sm" onclick="copyLog()">Копировать</button>
         <button class="subtle sm" onclick="clearLog()">Очистить</button>
@@ -1183,18 +1186,43 @@ function toggleExpander() {
   setExpanderCollapsed(!el.classList.contains('collapsed'));
 }
 
+let NOISE_COUNT = 0;
+
+function updateNoiseBtn() {
+  const box = document.getElementById('log-box');
+  const btn = document.getElementById('btn-toggle-noise');
+  if (!btn || !box) return;
+  const shown = box.classList.contains('show-noise');
+  const cnt = NOISE_COUNT > 0 ? ` (${NOISE_COUNT})` : '';
+  btn.textContent = shown ? `Скрыть шум${cnt}` : `Подробный лог${cnt}`;
+}
+
+function toggleGuiNoise() {
+  const box = document.getElementById('log-box');
+  box.classList.toggle('show-noise');
+  updateNoiseBtn();
+  box.scrollTop = box.scrollHeight;
+}
+
 function appendLog(text, cls='') {
   const box = document.getElementById('log-box');
   const div = document.createElement('div');
   if (cls) div.className = cls;
   div.textContent = text;
   box.appendChild(div);
+  if (cls === 'log-noise') {
+    NOISE_COUNT++;
+    updateNoiseBtn();
+    if (!box.classList.contains('show-noise')) return;
+  }
   box.scrollTop = box.scrollHeight;
 }
 window._appendLog = appendLog;
 
 function clearLog() {
   document.getElementById('log-box').innerHTML = '';
+  NOISE_COUNT = 0;
+  updateNoiseBtn();
 }
 
 async function copyLog() {
@@ -1374,9 +1402,11 @@ function renderState(st) {
   if (st.wsl_checking) {
     cDist.innerHTML = `<span class="dot"></span>${esc(distro)}: …`;
   } else if (exists) {
-    cDist.innerHTML = `<span class="dot ${running ? 'ok' : 'info'}"></span>${esc(distro)}: ${running ? 'работает' : 'готов'}`;
+    cDist.innerHTML = `<span class="dot ${running ? 'ok' : 'info'}"></span>${esc(distro)}`;
+    cDist.title = running ? `${distro}: работает` : `${distro}: установлен (остановлен)`;
   } else {
-    cDist.innerHTML = `<span class="dot warn"></span>${esc(distro)}: не создан`;
+    cDist.innerHTML = `<span class="dot warn"></span>${esc(distro)}: нет`;
+    cDist.title = `${distro}: ещё не установлен`;
   }
 
   const cVpn = document.getElementById('chip-vpn');
@@ -1540,7 +1570,10 @@ function renderState(st) {
     if (key === 'WSL_DIR') {
       extraBtn = `<button class="sm" onclick="event.stopPropagation(); pickDir()">Обзор…</button>`;
     } else if (key === 'WSL_IMAGE') {
-      extraBtn = `<button class="sm" onclick="event.stopPropagation(); pickImage()">Обзор…</button><button class="sm" onclick="event.stopPropagation(); downloadUbuntu()">Скачать 24.04</button>`;
+      extraBtn = `<button class="sm" onclick="event.stopPropagation(); pickImage()">Обзор…</button>` +
+        (st.image_exists
+          ? `<button class="subtle sm" title="Скачать официальный Ubuntu 24.04 LTS (заменит путь в настройках)" onclick="event.stopPropagation(); downloadUbuntu()">Скачать 24.04 LTS</button>`
+          : `<button class="sm" title="Скачать официальный Ubuntu 24.04 LTS (~400 МБ)" onclick="event.stopPropagation(); downloadUbuntu()">Скачать 24.04 LTS</button>`);
     }
 
     row.innerHTML = `

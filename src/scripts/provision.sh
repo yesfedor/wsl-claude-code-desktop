@@ -73,7 +73,7 @@ echo "==> Ставлю базовые пакеты (git, wget, zsh, утилит
 apt-get update -qq
 apt-get install -y -qq \
   curl wget git zsh jq unzip socat ca-certificates gnupg iproute2 locales \
-  python3 dbus-x11 libsecret-1-0 xdg-utils fonts-noto fonts-noto-color-emoji
+  python3 dbus-x11 libsecret-1-0 xdg-utils xclip wl-clipboard fonts-noto fonts-noto-color-emoji
 
 # Лёгкий Oh My Zsh без автообновлений и всплывающих вопросов
 USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"
@@ -94,6 +94,8 @@ plugins=(git)
 [ -f "$ZSH/oh-my-zsh.sh" ] && source "$ZSH/oh-my-zsh.sh"
 
 export PATH="$HOME/.local/bin:$PATH"
+alias pbcopy='xclip -selection clipboard'
+alias pbpaste='xclip -selection clipboard -o'
 EOF
   chown "$WSL_USER:$WSL_USER" "${USER_HOME}/.zshrc"
   chsh -s /usr/bin/zsh "$WSL_USER" >/dev/null 2>&1 || true
@@ -197,14 +199,15 @@ cat > /etc/opera/policies/managed/claude-guard.json << 'EOF'
 }
 EOF
 
-# Обёртка для запуска Opera строго на en-US, со своей D-Bus сессией и без всплывающего keyring
+# Обёртка для запуска Opera строго на en-US, через X11 (в WSLg чинит скролл и общий буфер обмена с Windows 11)
 cat > /usr/local/bin/opera-en << 'EOF'
 #!/usr/bin/env bash
 unset DBUS_SESSION_BUS_ADDRESS
+OPERA_FLAGS=(--ozone-platform=x11 --lang=en-US --password-store=basic --enable-smooth-scrolling --log-level=3)
 if command -v dbus-run-session >/dev/null 2>&1; then
-  exec dbus-run-session -- /usr/bin/opera --lang=en-US --password-store=basic "$@"
+  exec dbus-run-session -- /usr/bin/opera "${OPERA_FLAGS[@]}" "$@"
 fi
-exec /usr/bin/opera --lang=en-US --password-store=basic "$@"
+exec /usr/bin/opera "${OPERA_FLAGS[@]}" "$@"
 EOF
 chmod +x /usr/local/bin/opera-en
 

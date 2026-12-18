@@ -99,7 +99,7 @@ DEFAULTS: dict[str, str] = {
 FIELD_META: list[dict[str, str]] = [
     {"key": "WSL_DISTRO", "label": "Имя WSL-дистрибутива", "desc": "Имя системы в wsl -l -v (например ubuntu-claude)"},
     {"key": "WSL_DIR", "label": "Папка диска (ext4.vhdx)", "desc": "Где хранится виртуальный диск Linux (лучше SSD 15+ ГБ)"},
-    {"key": "WSL_IMAGE", "label": "Образ Ubuntu (.wsl / .tar.gz)", "desc": "Установочный образ (Проводник или авто-скачивание 24.04)"},
+    {"key": "WSL_IMAGE", "label": "Образ Ubuntu (.wsl / .tar.gz)", "desc": "Любой образ Ubuntu 24.04+ (Проводник или авто-скачивание 24.04 LTS)"},
     {"key": "WSL_USER", "label": "Пользователь Linux", "desc": "Обычный пользователь для песочницы Opera и Claude (sudo без пароля)"},
     {"key": "VPN_URI", "label": "VPN ссылка (VLESS / HY2)", "desc": "vless:// или hysteria2:// из v2rayN / Hiddify"},
     {"key": "VPN_SERVER_IP", "label": "Входной IPv4 VPN-сервера", "desc": "Адрес подключения Xray / sing-box (ipv4_only, не выходной IP)"},
@@ -490,6 +490,31 @@ def set_windows_autostart(enabled: bool) -> None:
         + "$s.Save()"
     )
     subprocess.run([get_powershell_exe(), "-NoProfile", "-Command", ps], creationflags=CREATE_NO_WINDOW, check=False)
+
+
+GUI_NOISE_PATTERNS = (
+    "webgl1 blocklisted",
+    "webgl2 blocklisted",
+    "gpu_persistent_cache",
+    "context_group.cc",
+    "socket_manager.cc",
+    "failed to resolve address for stun",
+    "org.freedesktop.upower",
+    "org.freedesktop.secrets",
+    "org.gnome.keyring",
+    "gnome-keyring-daemon",
+    "couldn't access control socket",
+    "xdg-desktop-portal",
+    "partner_bookmarks",
+    "dbus-daemon[",
+    "libva error",
+    "mesa:",
+)
+
+
+def _is_gui_noise(line: str) -> bool:
+    low = line.lower()
+    return any(p in low for p in GUI_NOISE_PATTERNS)
 
 
 # ---------------------------------------------------------------------------
@@ -1291,8 +1316,9 @@ class GuardBackend:
                     line = ANSI_RE.sub("", raw_line).rstrip("\r\n")
                     if not line:
                         continue
-                    # Фильтруем безобидный шум Chromium/UPower, оставляя все важные строки
-                    if "org.freedesktop.UPower" in line or "partner_bookmarks" in line:
+                    # Известный безобидный шум Chromium/WebGL/D-Bus/STUN-блок прячем под «Подробный лог»
+                    if _is_gui_noise(line):
+                        self._js_log(line, "log-noise")
                         continue
                     self._js_log(line)
 
@@ -1356,7 +1382,8 @@ class GuardBackend:
     def run_bash(self) -> None:
         self._cfg = load_env(ENV_FILE)
         distro = self._cfg["WSL_DISTRO"]
-        wsl_args = ["wsl.exe", "-d", distro, "-u", "root", "--", "bash", "-c", "/usr/local/bin/claude-gate.sh shell || { echo; read -p 'Ошибка (Enter для выхода)...'; }"]
+        # Без «;» в аргументах — иначе wt.exe воспринимает «;» как разделитель своих команд
+        wsl_args = ["wsl.exe", "-d", distro, "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "shell"]
         opened = False
         wt = shutil.which("wt")
         if wt:

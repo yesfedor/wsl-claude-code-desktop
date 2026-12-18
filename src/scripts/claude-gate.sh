@@ -224,8 +224,11 @@ exec_in_netns() {
     chown "${WSL_USER}:${WSL_USER}" "$xdg_rt"
     chmod 700 "$xdg_rt"
   fi
-  if [ -S "/mnt/wslg/runtime-dir/${wdisp}" ] && [ ! -e "${xdg_rt}/${wdisp}" ]; then
-    ln -sf "/mnt/wslg/runtime-dir/${wdisp}" "${xdg_rt}/${wdisp}"
+  if [ -S "/mnt/wslg/runtime-dir/${wdisp}" ]; then
+    ln -sfn "/mnt/wslg/runtime-dir/${wdisp}" "${xdg_rt}/${wdisp}"
+  fi
+  if [ -e "/mnt/wslg/runtime-dir/${wdisp}.lock" ]; then
+    ln -sfn "/mnt/wslg/runtime-dir/${wdisp}.lock" "${xdg_rt}/${wdisp}.lock"
   fi
 
   exec ip netns exec "$NS" sudo -u "$WSL_USER" env \
@@ -248,7 +251,8 @@ cmd_desktop() {
   ensure_vpn_started
   cmd_verify_netns
   echo "==> Запускаю Claude Desktop внутри $NS..."
-  exec_in_netns dbus-run-session -- claude-desktop --password-store=basic
+  # --ozone-platform=x11 чинит скролл колесом мыши и общий буфер обмена с Windows 11 в WSLg
+  exec_in_netns dbus-run-session -- claude-desktop --ozone-platform=x11 --password-store=basic --enable-smooth-scrolling --log-level=3
 }
 
 cmd_opera() {
