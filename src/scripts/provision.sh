@@ -73,7 +73,26 @@ echo "==> Ставлю базовые пакеты (git, wget, zsh, утилит
 apt-get update -qq
 apt-get install -y -qq \
   curl wget git zsh jq unzip socat ca-certificates gnupg iproute2 locales \
-  python3 dbus-x11 libsecret-1-0 xdg-utils xclip wl-clipboard fonts-noto fonts-noto-color-emoji
+  python3 dbus-x11 gnome-keyring libsecret-1-0 xdg-utils xclip wl-clipboard fonts-noto fonts-noto-color-emoji
+
+# Беспарольная связка ключей GNOME Keyring по умолчанию (чтобы Claude Desktop сохранял логин без всплывающих окон пароля)
+USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"
+KEYRING_DIR="${USER_HOME}/.local/share/keyrings"
+if [ ! -f "${KEYRING_DIR}/Default_keyring.keyring" ]; then
+  mkdir -p "$KEYRING_DIR"
+  cat > "${KEYRING_DIR}/Default_keyring.keyring" << 'EOF'
+[keyring]
+display-name=Default keyring
+ctime=0
+mtime=0
+lock-on-idle=false
+lock-after=false
+EOF
+  printf 'Default_keyring' > "${KEYRING_DIR}/default"
+  chown -R "${WSL_USER}:${WSL_USER}" "${USER_HOME}/.local"
+  chmod 700 "$KEYRING_DIR"
+  chmod 600 "${KEYRING_DIR}/Default_keyring.keyring" "${KEYRING_DIR}/default"
+fi
 
 # Лёгкий Oh My Zsh без автообновлений и всплывающих вопросов
 USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"

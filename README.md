@@ -23,7 +23,7 @@ wsl-claude/
 ├── .env.example           # Шаблон конфигурации (.env создаётся автоматически и скрыт в .gitignore)
 └── src/                   # Все исходники, скрипты и ресурсы
     ├── setup.py           # Нативный Windows 11 GUI + системный трей (pywebview + pystray)
-    ├── ui.html            # Интерфейс Win11 Dark Fluent (WinUI 3)
+    ├── ui/                # Модульный интерфейс Win11 Dark Fluent (Vue 3 runtime, CSS, компоненты)
     ├── run-dev.bat        # Dev-запуск src\setup.py напрямую без сборки .exe
     ├── assets/            # Фирменная иконка 512×512 (app.ico / app.png)
     ├── build-exe.ps1      # Сборка --onefile --noconsole .exe и создание ярлыков
@@ -70,7 +70,7 @@ wsl-claude/
 | `VPN_URI` | Ссылка `vless://...` (Reality / Vision / xHTTP / gRPC / WS / TCP) или `hysteria2://...` из `v2rayN`. |
 | `VPN_SERVER_IP` | **Входной** IPv4 вашего VPN-сервера (куда подключается Xray/sing-box, `ipv4_only`). |
 | `XRAY_VERSION` | Версия ядра VLESS `XTLS/Xray-core` (`latest` или конкретный тег, например `v25.10.15`). |
-| `EXPECTED_IP` / `EXPECTED_LOC` / `EXPECTED_COLO` | Ожидаемый **выходной** IP, страна и узел Cloudflare на `https://claude.ai/cdn-cgi/trace`. |
+| `EXPECTED_IP` / `EXPECTED_LOC` / `EXPECTED_REGION` / `EXPECTED_CITY` / `EXPECTED_COLO` | Ожидаемый **выходной** IP, страна, штат/регион, город и узел Cloudflare (Geo-данные автозаполняются по IP кнопкой «Определить Geo»). |
 | `DNS_SERVER` | DNS внутри VPN (по умолчанию Google DoH по IP `https://8.8.8.8/dns-query`, также DoT `tls://8.8.8.8:853`). |
 | `TIMEZONE` | `auto` — при каждом старте VPN синхронизирует часовой пояс ОС и Opera по реальному IP (`ipinfo.io/timezone`). |
 | `TRAFFIC_MODE` | `all_vpn` (блок IPv6, STUN/WebRTC и `.ru`/`.рф`/`.su`/`.by`, остальное строго через VPN) или `strict` (только белый список доменов). |

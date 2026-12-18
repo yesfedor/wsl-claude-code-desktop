@@ -1,0 +1,375 @@
+/* Win11 InfoBars, Stepper, Collapsible Parameters Expander & Log Terminal */
+
+/* ── Win11 InfoBar / Active Task Progress Banner ────────────── */
+.banner {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.banner.show { display: flex; }
+.banner.info { background: var(--info-bg); border-color: var(--info-border); }
+.banner.ok   { background: var(--ok-bg);   border-color: var(--ok-border); }
+.banner.err  { background: var(--err-bg);  border-color: var(--err-border); }
+.banner.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+
+.banner-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.banner-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.banner-body { flex: 1; min-width: 0; }
+.banner-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.banner-desc { font-size: 12px; color: var(--text-sec); margin-top: 1px; }
+.banner-meta {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11.5px;
+  color: var(--text-sec);
+  flex-shrink: 0;
+}
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Win11 Fluent Progress Bar */
+.progress-track {
+  position: relative;
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.progress-track.indeterminate .progress-fill {
+  position: absolute;
+  width: 36%;
+  background: var(--info);
+  animation: fluentSlide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes fluentSlide {
+  0%   { left: -40%; }
+  100% { left: 105%; }
+}
+
+/* Install Stepper: 4 плитки в ряд + вертикальные саб-шаги внутри */
+.stepper {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+.step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  min-width: 0;
+}
+.step-card.active {
+  border-color: rgba(96, 205, 255, 0.42);
+  background: rgba(96, 205, 255, 0.08);
+}
+.step-card.done {
+  border-color: rgba(108, 203, 95, 0.34);
+  background: rgba(108, 203, 95, 0.07);
+}
+.step-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-ter);
+}
+.step-card.active .step-head { color: var(--text); }
+.step-card.done .step-head { color: var(--ok); }
+.step-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 2px;
+}
+.sub-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-ter);
+  line-height: 1.35;
+}
+.sub-item.done { color: #8ad880; }
+.sub-item.active { color: var(--text); font-weight: 500; }
+.sub-mark {
+  width: 11px;
+  text-align: center;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.sub-item.active .sub-mark { color: var(--info); }
+.sub-item.done .sub-mark { color: var(--ok); }
+
+/* ── Collapsible Win11 Expander (Параметры) ─────────────────── */
+.expander {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  flex: 0 1 auto;
+  max-height: 48vh;
+  transition: max-height 0.18s ease;
+}
+.expander.collapsed {
+  max-height: 38px;
+  flex: 0 0 auto;
+}
+.expander-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 38px;
+  padding: 0 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.08s;
+}
+.expander-head:hover { background: rgba(255, 255, 255, 0.035); }
+.expander-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--text-sec);
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+.expander.collapsed .chevron { transform: rotate(-90deg); }
+.expander-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.expander-summary {
+  font-size: 11.5px;
+  color: var(--text-ter);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.expander-body {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+.expander.collapsed .expander-body { display: none; }
+
+/* Win11 Fluent Toggle Switch Strip inside Expander */
+.switches-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 8px 14px;
+  background: rgba(0, 0, 0, 0.14);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-sec);
+  cursor: pointer;
+}
+.switch-label:hover { color: var(--text); }
+.f-switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.f-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  z-index: 2;
+}
+.f-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  transition: background 0.14s, border-color 0.14s;
+}
+.f-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.78);
+  transition: transform 0.14s ease, background 0.14s;
+}
+.f-switch input:checked + .f-track {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.f-switch input:checked + .f-track .f-thumb {
+  transform: translateX(16px);
+  background: #fff;
+}
+
+/* Settings List */
+.cfg-scroll {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.cfg-row {
+  display: grid;
+  grid-template-columns: 205px minmax(190px, 1fr) minmax(200px, 1.25fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  cursor: pointer;
+  transition: background 0.08s;
+}
+.cfg-row:last-child { border-bottom: none; }
+.cfg-row:hover { background: rgba(255, 255, 255, 0.04); }
+.cfg-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cfg-val {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 12px;
+  color: #9cdcfe;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfg-val.ok { color: var(--ok); }
+.cfg-val.warn { color: #f5c969; }
+.cfg-val.err { color: var(--err); }
+.cfg-desc {
+  font-size: 11.5px;
+  color: var(--text-ter);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfg-acts { display: flex; gap: 4px; }
+
+/* ── Terminal / Log Panel ───────────────────────────────────── */
+.log-panel {
+  flex: 1 1 0;
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+  background: #141414;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.log-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-sec);
+}
+.log-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#log-box {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 14px;
+  font-family: "Cascadia Mono", "Cascadia Code", "Consolas", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  color: #d4d4d4;
+}
+#log-box::selection, #log-box *::selection {
+  background: rgba(217, 119, 87, 0.35);
+  color: #fff;
+}
+.log-ok   { color: #6ccb5f; }
+.log-err  { color: #ff8a95; }
+.log-warn { color: #f5c969; }
+.log-info { color: #60cdff; }
+.log-noise { color: #6f6f6f; display: none; }
+#log-box.show-noise .log-noise { display: block; }

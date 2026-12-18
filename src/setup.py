@@ -55,7 +55,7 @@ else:
     BUNDLE_DIR = SRC_DIR
 
 ENV_FILE = ROOT_DIR / ".env"
-UI_HTML = BUNDLE_DIR / "ui.html"
+UI_DIR = BUNDLE_DIR / "ui"
 README_HTML = (ROOT_DIR / "readme.html") if (ROOT_DIR / "readme.html").exists() else (BUNDLE_DIR / "readme.html")
 ICON_ICO = (SRC_DIR / "assets" / "app.ico") if (SRC_DIR / "assets" / "app.ico").exists() else (BUNDLE_DIR / "assets" / "app.ico")
 ICON_PNG = (SRC_DIR / "assets" / "app.png") if (SRC_DIR / "assets" / "app.png").exists() else (BUNDLE_DIR / "assets" / "app.png")
@@ -71,6 +71,7 @@ UBUNTU_2404_FILENAME = "ubuntu-24.04-wsl-amd64.rootfs.tar.gz"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 GATE_OK_RE = re.compile(r"\[GATE OK\]\s+ip=([^\s]+)\s+loc=([^\s]+)(?:\s+colo=([^\s]*))?")
+GATE_GEO_RE = re.compile(r"\[GATE GEO\]\s+country=([^|]+)\|\s*region=([^|]+)\|\s*city=([^|]+)\|\s*tz=(.+)")
 STEP_MARKER_RE = re.compile(r"\[STEP\s+(\d+)\.(\d+)\]")
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -84,6 +85,8 @@ DEFAULTS: dict[str, str] = {
     "XRAY_VERSION": "latest",
     "EXPECTED_IP": "",
     "EXPECTED_LOC": "US",
+    "EXPECTED_REGION": "",
+    "EXPECTED_CITY": "",
     "EXPECTED_COLO": "",
     "DNS_SERVER": "https://8.8.8.8/dns-query",
     "TIMEZONE": "auto",
@@ -105,7 +108,9 @@ FIELD_META: list[dict[str, str]] = [
     {"key": "VPN_SERVER_IP", "label": "Входной IPv4 VPN-сервера", "desc": "Адрес подключения Xray / sing-box (ipv4_only, не выходной IP)"},
     {"key": "XRAY_VERSION", "label": "Версия ядра VLESS (Xray)", "desc": "latest или конкретный релиз XTLS/Xray-core (если сервер на старой версии)"},
     {"key": "EXPECTED_IP", "label": "Ожидаемый выходной IP", "desc": "Поле ip= с https://claude.ai/cdn-cgi/trace (например 198.51.100.10)"},
-    {"key": "EXPECTED_LOC", "label": "Ожидаемая страна (loc)", "desc": "Поле loc= с claude.ai/cdn-cgi/trace (US, NL, DE…)"},
+    {"key": "EXPECTED_LOC", "label": "Ожидаемая страна (loc)", "desc": "Код страны с trace/Geo-IP (US, NL, DE…)"},
+    {"key": "EXPECTED_REGION", "label": "Ожидаемый штат / регион", "desc": "Например New Jersey, California (авто по IP в окне VPN, можно пусто)"},
+    {"key": "EXPECTED_CITY", "label": "Ожидаемый город", "desc": "Например Newark, New York (авто по IP в окне VPN, можно пусто)"},
     {"key": "EXPECTED_COLO", "label": "Узел Cloudflare (colo)", "desc": "Поле colo= (например EWR), можно оставить пустым"},
     {"key": "DNS_SERVER", "label": "DNS (DoH / DoT / UDP)", "desc": "По умолчанию Google DoH по IP: https://8.8.8.8/dns-query"},
     {"key": "TIMEZONE", "label": "Часовой пояс", "desc": "auto — синхронизация по IP VPN, либо America/New_York"},
@@ -202,6 +207,33 @@ def build_small_icon_data_url(png_path: Path) -> str:
         return ""
 
 
+_UI_INCLUDE_RE = re.compile(
+    r"^[ \t]*(?:/\*\s*@include\s+([^\s*]+)\s*\*/|//\s*@include\s+(\S+)|<!--\s*@include\s+([^\s>]+)\s*-->)[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def load_ui_html(ui_dir: Path, icon_data_url: str) -> str:
+    """Собирает модульный интерфейс src/ui/ (index.html + CSS + Vue 3 компоненты) без локального HTTP-сервера."""
+    base = ui_dir.resolve()
+    index_path = base / "index.html"
+    if not index_path.exists():
+        raise FileNotFoundError(f"Не найден шаблон интерфейса: {index_path}")
+
+    def _replace(match: re.Match[str]) -> str:
+        rel = match.group(1) or match.group(2) or match.group(3)
+        target = (base / rel).resolve()
+        if base not in target.parents or not target.is_file():
+            raise FileNotFoundError(f"Не найден компонент UI: {rel} ({target})")
+        text = target.read_text(encoding="utf-8")
+        if target.suffix.lower() == ".js":
+            text = re.sub(r"</script", r"<\/script", text, flags=re.IGNORECASE)
+        return text
+
+    html = _UI_INCLUDE_RE.sub(_replace, index_path.read_text(encoding="utf-8"))
+    return html.replace("__ICON_DATA_URL__", icon_data_url)
+
+
 # ---------------------------------------------------------------------------
 # .env I/O и вспомогательные функции
 # ---------------------------------------------------------------------------
@@ -232,9 +264,11 @@ VPN_URI={cfg["VPN_URI"]}
 VPN_SERVER_IP={cfg["VPN_SERVER_IP"]}
 XRAY_VERSION={cfg["XRAY_VERSION"]}
 
-# --- Ожидаемый выход на https://claude.ai/cdn-cgi/trace -----------------------
+# --- Ожидаемый выход на https://claude.ai/cdn-cgi/trace + Geo-IP --------------
 EXPECTED_IP={cfg["EXPECTED_IP"]}
 EXPECTED_LOC={cfg["EXPECTED_LOC"]}
+EXPECTED_REGION={cfg["EXPECTED_REGION"]}
+EXPECTED_CITY={cfg["EXPECTED_CITY"]}
 EXPECTED_COLO={cfg["EXPECTED_COLO"]}
 
 # --- Окружение, порты, трей и политика «мини-ТСПУ» ----------------------------
@@ -523,7 +557,7 @@ def _is_gui_noise(line: str) -> bool:
 UPDATE_REPO = "yesfedor/wsl-claude-code-desktop"
 UPDATE_ZIP_URL = f"https://github.com/{UPDATE_REPO}/archive/refs/heads/main.zip"
 UPDATE_ROOT_FILES = ("build.bat", "readme.html", "README.md", ".env.example")
-UPDATE_TEXT_EXT = {".py", ".ps1", ".sh", ".html", ".bat", ".md", ".json", ".yml", ".txt"}
+UPDATE_TEXT_EXT = {".py", ".ps1", ".sh", ".html", ".css", ".js", ".bat", ".md", ".json", ".yml", ".txt"}
 
 
 def _update_rel_ok(rel: str) -> bool:
@@ -590,6 +624,7 @@ class GuardBackend:
             "prereqs": [],
         }
         self._last_trace: dict | None = None
+        self._last_geo: dict | None = None
         self._xray_releases_cache: list[dict[str, str]] | None = None
         self._eval_queue: queue.Queue[str] = queue.Queue()
         self._ready = False
@@ -649,6 +684,7 @@ class GuardBackend:
             "vpn_service": self._sys_info.get("vpn_service", "unknown"),
             "prereqs": self._sys_info.get("prereqs", []),
             "last_trace": self._last_trace,
+            "last_geo": self._last_geo,
             "env_exists": ENV_FILE.exists(),
             "image_exists": bool(img_path and Path(img_path).exists()),
             "masked_uri": mask_uri(self._cfg.get("VPN_URI", "")),
@@ -908,6 +944,49 @@ class GuardBackend:
     def parse_vpn(self, uri: str) -> dict:
         return inspect_vpn_uri(uri)
 
+    def lookup_geo_ip(self, ip: str) -> dict:
+        """Определяет страну, штат/регион, город и часовой пояс по выходному IP (ipinfo.io -> ipwho.is)."""
+        ip = (ip or "").strip()
+        if not ip:
+            return {"ok": False, "error": "Сначала укажите выходной IP (EXPECTED_IP)"}
+        # 1. ipinfo.io/<ip>/json
+        try:
+            req = urllib.request.Request(f"https://ipinfo.io/{ip}/json", headers={"User-Agent": "wsl-claude-guard/1.0"})
+            with urllib.request.urlopen(req, timeout=7) as resp:
+                d = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if d.get("country") or d.get("city") or d.get("region"):
+                return {
+                    "ok": True,
+                    "ip": d.get("ip") or ip,
+                    "country": str(d.get("country") or "").upper(),
+                    "region": str(d.get("region") or ""),
+                    "city": str(d.get("city") or ""),
+                    "timezone": str(d.get("timezone") or ""),
+                    "org": str(d.get("org") or ""),
+                }
+        except Exception:
+            pass
+        # 2. Фоллбэк: ipwho.is/<ip>
+        try:
+            req = urllib.request.Request(f"https://ipwho.is/{ip}", headers={"User-Agent": "wsl-claude-guard/1.0"})
+            with urllib.request.urlopen(req, timeout=7) as resp:
+                d = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if d.get("success"):
+                tz = (d.get("timezone") or {}).get("id") if isinstance(d.get("timezone"), dict) else ""
+                org = (d.get("connection") or {}).get("isp") if isinstance(d.get("connection"), dict) else ""
+                return {
+                    "ok": True,
+                    "ip": d.get("ip") or ip,
+                    "country": str(d.get("country_code") or "").upper(),
+                    "region": str(d.get("region") or ""),
+                    "city": str(d.get("city") or ""),
+                    "timezone": str(tz or ""),
+                    "org": str(org or ""),
+                }
+        except Exception:
+            pass
+        return {"ok": False, "error": f"Не удалось получить Geo-данные для {ip} (проверьте интернет или IP)"}
+
     def _calc_install_pct(self, step_idx: int, sub_idx: int) -> int:
         done_before = sum(len(INSTALL_STEPS[i]["subs"]) for i in range(step_idx))
         return max(5, min(96, int(((done_before + sub_idx + 0.5) / INSTALL_TOTAL_SUBS) * 100)))
@@ -972,12 +1051,20 @@ class GuardBackend:
 
                     self._js_log(line)
 
-                    # Перехватываем [GATE OK] для живого индикатора VPN в шапке
+                    # Перехватываем [GATE OK] и [GATE GEO] для живого индикатора VPN в шапке
                     m = GATE_OK_RE.search(line)
                     if m:
                         found_trace = {"ip": m.group(1), "loc": m.group(2), "colo": m.group(3) or ""}
                         self._last_trace = found_trace
                         self._sys_info["vpn_service"] = "active"
+                    mg = GATE_GEO_RE.search(line)
+                    if mg:
+                        self._last_geo = {
+                            "country": mg.group(1).strip(),
+                            "region": mg.group(2).strip(),
+                            "city": mg.group(3).strip(),
+                            "tz": mg.group(4).strip(),
+                        }
 
                     if "[GATE FAIL]" in line or "FATAL" in line or "Exception:" in line:
                         last_err_line = line
@@ -1442,6 +1529,7 @@ class GuardBackend:
                         self._js_log(ln)
                 subprocess.run(["wsl", "--terminate", distro], creationflags=CREATE_NO_WINDOW, check=False)
                 self._last_trace = None
+                self._last_geo = None
                 self._sys_info = check_wsl_info(distro, self._cfg.get("WSL_DIR", ""))
                 self._sys_info["wsl_checking"] = False
                 summary = f"Данные очищены, machine-id перегенерирован, дистрибутив {distro} перезапущен."
@@ -1502,9 +1590,8 @@ def main() -> None:
     backend = GuardBackend()
     start_hidden = backend._cfg.get("START_MINIMIZED") == "1" and ENV_FILE.exists()
 
-    html_content = UI_HTML.read_text(encoding="utf-8")
     icon_url = build_small_icon_data_url(ICON_PNG)
-    html_content = html_content.replace("__ICON_DATA_URL__", icon_url)
+    html_content = load_ui_html(UI_DIR, icon_url)
     window = webview.create_window(
         APP_TITLE,
         html=html_content,

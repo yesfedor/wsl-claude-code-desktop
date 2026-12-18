@@ -43,21 +43,63 @@ load_env_safe "$ENV_FILE"
 WSL_USER="${WSL_USER:-ubuntu}"
 EXPECTED_IP="${EXPECTED_IP:-}"
 EXPECTED_LOC="${EXPECTED_LOC:-US}"
+EXPECTED_REGION="${EXPECTED_REGION:-}"
+EXPECTED_CITY="${EXPECTED_CITY:-}"
 EXPECTED_COLO="${EXPECTED_COLO:-}"
 TIMEZONE="${TIMEZONE:-auto}"
 LOCALE="${LOCALE:-en_US.UTF-8}"
 TZ_RUNTIME_FILE="/run/claude-guard.tz"
+GEO_RUNTIME_FILE="/run/claude-guard.geo"
 
-sync_timezone_from_ip() {
+sync_geo_and_timezone() {
+  local raw="" got_country="" got_region="" got_city="" detected_tz=""
+
+  # 1. Пробуем ipinfo.io/json (быстрый, даёт country/region/city/timezone одним запросом)
+  raw="$(curl -4 -fsS --max-time 6 --proxy "$PROBE_SOCKS" https://ipinfo.io/json 2>/dev/null || true)"
+  if [ -n "$raw" ] && printf '%s' "$raw" | jq -e '.ip' >/dev/null 2>&1; then
+    got_country="$(printf '%s' "$raw" | jq -r '.country // empty')"
+    got_region="$(printf '%s' "$raw" | jq -r '.region // empty')"
+    got_city="$(printf '%s' "$raw" | jq -r '.city // empty')"
+    detected_tz="$(printf '%s' "$raw" | jq -r '.timezone // empty')"
+  else
+    # 2. Фоллбэк: ipwho.is
+    raw="$(curl -4 -fsS --max-time 6 --proxy "$PROBE_SOCKS" https://ipwho.is/ 2>/dev/null || true)"
+    if [ -n "$raw" ] && printf '%s' "$raw" | jq -e '.success == true' >/dev/null 2>&1; then
+      got_country="$(printf '%s' "$raw" | jq -r '.country_code // empty')"
+      got_region="$(printf '%s' "$raw" | jq -r '.region // empty')"
+      got_city="$(printf '%s' "$raw" | jq -r '.city // empty')"
+      detected_tz="$(printf '%s' "$raw" | jq -r '.timezone.id // empty')"
+    fi
+  fi
+
+  # Проверка ожидаемого штата/региона и города (без учёта регистра), если заданы в .env
+  if [ -n "$EXPECTED_REGION" ]; then
+    if [ -z "$got_region" ]; then
+      echo "[GATE FAIL] Не удалось определить регион/штат по IP (ожидали: $EXPECTED_REGION)" >&2
+      return 1
+    fi
+    if [ "${got_region,,}" != "${EXPECTED_REGION,,}" ]; then
+      echo "[GATE FAIL] Регион/штат не совпадает! Ожидали: $EXPECTED_REGION, получили: $got_region (city=$got_city, country=$got_country)" >&2
+      return 1
+    fi
+  fi
+
+  if [ -n "$EXPECTED_CITY" ]; then
+    if [ -z "$got_city" ]; then
+      echo "[GATE FAIL] Не удалось определить город по IP (ожидали: $EXPECTED_CITY)" >&2
+      return 1
+    fi
+    if [ "${got_city,,}" != "${EXPECTED_CITY,,}" ]; then
+      echo "[GATE FAIL] Город не совпадает! Ожидали: $EXPECTED_CITY, получили: $got_city (region=$got_region, country=$got_country)" >&2
+      return 1
+    fi
+  fi
+
+  # Синхронизируем часовой пояс (auto = из Geo-IP)
   local target_tz="$TIMEZONE"
   if [ "$target_tz" = "auto" ] || [ -z "$target_tz" ]; then
-    local detected=""
-    detected="$(curl -4 -fsS --max-time 6 --proxy "$PROBE_SOCKS" https://ipinfo.io/timezone 2>/dev/null | tr -d '\r\n' || true)"
-    if [ -z "$detected" ] || [ ! -f "/usr/share/zoneinfo/${detected}" ]; then
-      detected="$(curl -4 -fsS --max-time 6 --proxy "$PROBE_SOCKS" https://ipapi.co/timezone 2>/dev/null | tr -d '\r\n' || true)"
-    fi
-    if [ -n "$detected" ] && [ -f "/usr/share/zoneinfo/${detected}" ]; then
-      target_tz="$detected"
+    if [ -n "$detected_tz" ] && [ -f "/usr/share/zoneinfo/${detected_tz}" ]; then
+      target_tz="$detected_tz"
     else
       target_tz="America/New_York"
       echo "[GATE WARN] Не удалось определить TZ по IP, использую fallback: $target_tz" >&2
@@ -68,8 +110,12 @@ sync_timezone_from_ip() {
     ln -snf "/usr/share/zoneinfo/${target_tz}" /etc/localtime
     echo "$target_tz" > /etc/timezone
     echo "$target_tz" > "$TZ_RUNTIME_FILE"
-    echo "[GATE TZ] Часовой пояс синхронизирован по IP: $target_tz"
   fi
+
+  local geo_line="[GATE GEO] country=${got_country:-?} | region=${got_region:-?} | city=${got_city:-?} | tz=${target_tz}"
+  echo "$geo_line" > "$GEO_RUNTIME_FILE"
+  echo "$geo_line"
+  return 0
 }
 
 check_trace_output() {
@@ -168,8 +214,11 @@ cmd_verify_and_open() {
     exit 1
   fi
 
-  # Автоматически подстраиваем часовой пояс системы под реальный IP VPN
-  sync_timezone_from_ip
+  # Проверяем Geo-IP (штат/город, если заданы) и синхронизируем часовой пояс
+  if ! sync_geo_and_timezone; then
+    cmd_close
+    exit 1
+  fi
 
   # Ждём появления tun-claude (в root netns или уже в claude-vpn) и переносим в claude-vpn
   local i
@@ -247,12 +296,42 @@ exec_in_netns() {
     "$@"
 }
 
+ensure_default_keyring() {
+  local user_home keyring_dir
+  user_home="$(getent passwd "$WSL_USER" | cut -d: -f6)"
+  keyring_dir="${user_home}/.local/share/keyrings"
+  if [ ! -f "${keyring_dir}/Default_keyring.keyring" ]; then
+    mkdir -p "$keyring_dir"
+    cat > "${keyring_dir}/Default_keyring.keyring" << 'EOF'
+[keyring]
+display-name=Default keyring
+ctime=0
+mtime=0
+lock-on-idle=false
+lock-after=false
+EOF
+    printf 'Default_keyring' > "${keyring_dir}/default"
+    chown -R "${WSL_USER}:${WSL_USER}" "${user_home}/.local"
+    chmod 700 "$keyring_dir"
+    chmod 600 "${keyring_dir}/Default_keyring.keyring" "${keyring_dir}/default"
+  fi
+}
+
 cmd_desktop() {
   ensure_vpn_started
   cmd_verify_netns
+  ensure_default_keyring
   echo "==> Запускаю Claude Desktop внутри $NS..."
-  # --ozone-platform=x11 чинит скролл колесом мыши и общий буфер обмена с Windows 11 в WSLg
-  exec_in_netns dbus-run-session -- claude-desktop --ozone-platform=x11 --password-store=basic --enable-smooth-scrolling --log-level=3
+  # --ozone-platform=x11 чинит скролл и общий буфер обмена в WSLg;
+  # gnome-keyring-daemon + gnome-libsecret сохраняет сессию входа без всплывающего окна пароля
+  if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    exec_in_netns dbus-run-session -- bash -c '
+      eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null || true)"
+      exec claude-desktop --ozone-platform=x11 --password-store=gnome-libsecret --enable-smooth-scrolling --log-level=3
+    '
+  else
+    exec_in_netns dbus-run-session -- claude-desktop --ozone-platform=x11 --password-store=basic --enable-smooth-scrolling --log-level=3
+  fi
 }
 
 cmd_opera() {
@@ -305,6 +384,7 @@ cmd_status() {
   if trace="$(ip netns exec "$NS" curl -4 -fsS --max-time 8 "$TRACE_URL" 2>/dev/null)"; then
     printf '%s\n' "$trace" | grep -E '^(ip|loc|colo|tls|http)=' || true
     check_trace_output "$trace" || true
+    [ -f "$GEO_RUNTIME_FILE" ] && cat "$GEO_RUNTIME_FILE" || true
   else
     echo "  [НЕТ СЕТИ / ЗАБЛОКИРОВАНО]"
   fi
@@ -336,14 +416,17 @@ cmd_reset_id() {
   fi
   sleep 1
 
-  echo "==> Удаляю данные Claude (.claude, .claude.json, ~/.config/Claude, кэш)..."
+  echo "==> Удаляю данные Claude (.claude, .claude.json, ~/.config/Claude, связку ключей, кэш)..."
+  pkill -u "$WSL_USER" -x gnome-keyring-daemon 2>/dev/null || true
   rm -rf \
     "${user_home}/.claude" \
     "${user_home}/.claude.json" \
     "${user_home}/.claude.json.backup" \
     "${user_home}/.config/Claude" \
     "${user_home}/.cache/Claude" \
-    "${user_home}/.local/share/Claude"
+    "${user_home}/.local/share/Claude" \
+    "${user_home}/.local/share/keyrings"
+  ensure_default_keyring
 
   if [ "$with_opera" = "1" ]; then
     echo "==> Удаляю профиль и куки Opera (~/.config/opera, ~/.cache/opera)..."

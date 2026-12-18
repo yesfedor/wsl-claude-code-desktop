@@ -57,7 +57,7 @@ uv run `
     --workpath "$WorkDir" `
     --specpath "$WorkDir" `
     @iconArgs `
-    --add-data "$SrcDir\ui.html;." `
+    --add-data "$SrcDir\ui;ui" `
     --add-data "$RootDir\readme.html;." `
     --add-data "$SrcDir\assets;assets" `
     --collect-all webview `
