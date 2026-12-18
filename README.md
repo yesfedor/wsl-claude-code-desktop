@@ -77,6 +77,9 @@ wsl-claude/
 | `LOG_MAX_MB` | Жёсткий потолок размера лога аудита `/var/log/claude-guard/sing-box.log` (по умолчанию `10` МБ). |
 | `INSTALL_CLAUDE_CLI` | `1` — ставить дополнительно консольный `claude` CLI (с симлинком `/usr/local/bin/claude`). |
 | `FORWARD_PORTS` | Локальные dev-порты для проброса на Windows `localhost` через `socat` (`3000,5173,8000,8080` или `winPort:wslPort`). |
+| `FS_ACCESS_MODE` | Доступ к дискам Windows: `trusted` (**по умолчанию** — `/mnt/c` отключён в `/etc/wsl.conf`, видны только разрешённые папки) или `all` (все диски Windows). |
+| `TRUSTED_MOUNTS` | Список папок Windows → Ubuntu в формате `C:\dev\projects=>/projects;D:\work=>/work` (настраивается в `⋯ Ещё → Папки Windows` с валидатором). |
+| `GUI_BACKEND` | Бэкенд окон WSLg: `x11` (по умолчанию — стабильно для Opera и Claude + аппаратный GPU `video,render`) или `wayland` (экспериментально). Частота монитора (>60 Гц) автоматически прописывается в `%USERPROFILE%\.wslgconfig`. |
 | `TRAY_ON_CLOSE` / `START_MINIMIZED` | `1`/`0` — сворачивать в трей по `×` и запускать свёрнутым. |
 
 ---
@@ -95,7 +98,11 @@ wsl-claude/
    - В `ExecStartPost` скрипт `claude-gate.sh` проверяет `https://claude.ai/cdn-cgi/trace` через локальный SOCKS5 (`127.0.0.1:10899`) и **только при 100% совпадении `ip`/`loc`/`colo`** переносит `tun-claude` в `claude-vpn` и открывает маршрут `default`. При любом обрыве маршрут сразу закрывается.
 4. **Безопасный проброс dev-портов (`claude-portfwd.service`)**:
    - `socat` пробрасывает только указанные `127.0.0.1:<port>` в `claude-vpn` без добавления IP-маршрутов — killswitch остаётся нетронутым.
-5. **Чистое окружение без утечек Windows**:
+5. **Изоляция файловой системы Windows (`trusted` по умолчанию)**:
+   - В `/etc/wsl.conf` по умолчанию выставляется `[automount] enabled = false` — диски `/mnt/c`, `/mnt/d` физически не смонтированы.
+   - В окне **`⋯ Ещё → Папки Windows`** можно плюсиком добавить только доверенные папки с короткими путями в Ubuntu (например `C:\dev\projects` → `/projects`); все подпапки доступны автоматически, а подняться выше папки в Windows невозможно. Валидатор блокирует системные пути Windows/Linux и перекрытия. При желании в том же окне можно переключиться на **«Вся ФС Windows»**.
+   - Для `xdg-open .` и открытия папок установлен лёгкий файловый менеджер `pcmanfm`.
+6. **Чистое окружение без утечек Windows**:
    - `appendWindowsPath=false` в `/etc/wsl.conf` — Windows-браузер случайно не откроется при OAuth-логине.
    - Внутри стоит **Opera Worldwide** (`en-US`, политика `WebRtcIPHandling: disable_non_proxied_udp`, блокировка геолокации, отдельный `XDG_RUNTIME_DIR`).
    - Таймер `claude-log-trim.timer` держит лог строго в пределах `LOG_MAX_MB` МБ.

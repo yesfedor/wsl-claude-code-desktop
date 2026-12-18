@@ -26,11 +26,40 @@ function Read-DotEnv($Path) {
     return $map
 }
 
-function Convert-ToWslPath($WinPath) {
-    $full = (Resolve-Path $WinPath).Path
-    $drive = $full.Substring(0, 1).ToLower()
-    $rest = $full.Substring(2).Replace("\", "/")
-    return "/mnt/$drive$rest"
+function Copy-FileToWsl {
+    param(
+        [string]$DistroName,
+        [string]$LocalPath,
+        [string]$RemotePath,
+        [string]$Mode = "644",
+        [switch]$Binary
+    )
+    if (-not (Test-Path $LocalPath)) { return }
+    if ($Binary) {
+        $bytes = [System.IO.File]::ReadAllBytes($LocalPath)
+    } else {
+        $text = [System.IO.File]::ReadAllText($LocalPath, [System.Text.Encoding]::UTF8)
+        $text = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
+    }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "wsl.exe"
+    $psi.Arguments = "-d $DistroName -u root -- bash -c `"mkdir -p `$(dirname '$RemotePath') && cat > '$RemotePath' && chmod $Mode '$RemotePath'`""
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $proc.StandardInput.BaseStream.Flush()
+    $proc.StandardInput.Close()
+    $stdOut = $proc.StandardOutput.ReadToEnd()
+    $errOut = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) {
+        throw "Не удалось скопировать $LocalPath в ${RemotePath}: $stdOut $errOut"
+    }
 }
 
 $SrcDir = $PSScriptRoot
@@ -68,9 +97,7 @@ if ($existing -contains $Distro) {
 }
 
 Write-Host "[STEP 1.2]"
-$WslRoot = Convert-ToWslPath $RootDir
-$WslSrc = Convert-ToWslPath $SrcDir
-Write-Host "==> Копирую .env, иконку и скрипты внутрь '$Distro'..." -ForegroundColor Cyan
+Write-Host "==> Передаю .env, иконку и скрипты внутрь '$Distro' (через stdin, без /mnt/c)..." -ForegroundColor Cyan
 
 # Кладём shortcut.ico прямо в папку WSL-дистрибутива
 $LocalIco = Join-Path $SrcDir "assets\app.ico"
@@ -78,22 +105,15 @@ if ((Test-Path $LocalIco) -and $WslDir -and (Test-Path $WslDir)) {
     Copy-Item -Force $LocalIco (Join-Path $WslDir "shortcut.ico")
 }
 
-$copyCmd = @"
-mkdir -p /etc/claude-guard /usr/local/bin /usr/lib/wsl
-cp '$WslRoot/.env' /etc/claude-guard/config.env
-cp '$WslSrc/scripts/render-singbox.py' /usr/local/bin/render-singbox.py
-cp '$WslSrc/scripts/claude-gate.sh' /usr/local/bin/claude-gate.sh
-cp '$WslSrc/scripts/provision.sh' /tmp/provision.sh
-[ -f '$WslSrc/assets/app.ico' ] && cp '$WslSrc/assets/app.ico' /usr/lib/wsl/claude-guard.ico || true
-sed -i 's/\r$//' /etc/claude-guard/config.env /usr/local/bin/render-singbox.py /usr/local/bin/claude-gate.sh /tmp/provision.sh
-chmod 600 /etc/claude-guard/config.env
-chmod +x /usr/local/bin/render-singbox.py /usr/local/bin/claude-gate.sh /tmp/provision.sh
-bash /tmp/provision.sh
-rm -f /tmp/provision.sh
-"@
+Copy-FileToWsl -DistroName $Distro -LocalPath $EnvFile                                      -RemotePath "/etc/claude-guard/config.env"   -Mode "600"
+Copy-FileToWsl -DistroName $Distro -LocalPath (Join-Path $SrcDir "scripts\render-singbox.py") -RemotePath "/usr/local/bin/render-singbox.py" -Mode "755"
+Copy-FileToWsl -DistroName $Distro -LocalPath (Join-Path $SrcDir "scripts\claude-gate.sh")    -RemotePath "/usr/local/bin/claude-gate.sh"    -Mode "755"
+Copy-FileToWsl -DistroName $Distro -LocalPath (Join-Path $SrcDir "scripts\provision.sh")      -RemotePath "/tmp/provision.sh"                -Mode "755"
+if (Test-Path $LocalIco) {
+    Copy-FileToWsl -DistroName $Distro -LocalPath $LocalIco -RemotePath "/usr/lib/wsl/claude-guard.ico" -Mode "644" -Binary
+}
 
-$copyCmd = $copyCmd -replace "`r", ""
-wsl -d $Distro -u root -- bash -c $copyCmd
+wsl -d $Distro -u root -- bash -c "bash /tmp/provision.sh && rm -f /tmp/provision.sh"
 if ($LASTEXITCODE -ne 0) { throw "Ошибка при выполнении provision.sh" }
 
 Write-Host "[STEP 3.1]"
@@ -105,6 +125,7 @@ Start-Sleep -Seconds 2
 Write-Host "[STEP 4.1]"
 Write-Host "==> Запускаю xray-claude + sing-box-claude + portfwd (проверка claude.ai/cdn-cgi/trace + открытие tun0)..." -ForegroundColor Cyan
 $startCmd = @'
+systemctl start claude-mounts.service 2>/dev/null || /usr/local/bin/claude-gate.sh apply-mounts --boot
 systemctl start claude-netns.service
 if [ "$(cat /etc/claude-guard/transport.mode 2>/dev/null)" = "xray" ]; then
   systemctl restart xray-claude.service

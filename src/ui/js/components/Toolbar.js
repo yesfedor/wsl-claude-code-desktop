@@ -66,7 +66,11 @@ WCG.components.Toolbar = {
 
       <div id="more-flyout" class="flyout" :class="{ open: store.moreMenu.open }"
            :style="{ top: store.moreMenu.top + 'px', right: store.moreMenu.right + 'px' }">
-        <div class="flyout-cat">Сеть и ярлыки</div>
+        <div class="flyout-cat">Файлы, сеть и ярлыки</div>
+        <button @click="pick(() => actions.openModal('mounts'))">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.4 1.5h4.6A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>
+          Папки Windows
+        </button>
         <button @click="pick(() => actions.openModal('dns'))">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M2.8 8h10.4M8 2.5c1.8 1.6 1.8 9.4 0 11M8 2.5c-1.8 1.6-1.8 9.4 0 11"/></svg>
           Настроить DNS
@@ -85,6 +89,7 @@ WCG.components.Toolbar = {
         <button id="btn-install" :disabled="st.busy" @click="pick(() => actions.runInstall())">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
           Обновить среду Ubuntu
+          <span v-if="st.needs_provision_update" class="dot warn" style="margin-left:auto" title="Рекомендуется обновить среду Ubuntu"></span>
         </button>
         <button @click="pick(() => actions.openModal('prereqs'))">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2 3 4v4c0 3.2 2.2 5.4 5 6 2.8-.6 5-2.8 5-6V4L8 2Z"/></svg>

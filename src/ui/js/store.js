@@ -13,6 +13,7 @@
       distros: [],
       running_distros: [],
       vpn_service: 'checking',
+      needs_provision_update: false,
       prereqs: [],
       last_trace: null,
       last_geo: null,
@@ -150,6 +151,7 @@
     if (item.key === 'XRAY_VERSION') { openModal('xray'); return; }
     if (item.key === 'DNS_SERVER') { openModal('dns'); return; }
     if (item.key === 'FORWARD_PORTS') { openModal('ports'); return; }
+    if (item.key === 'FS_ACCESS_MODE' || item.key === 'TRUSTED_MOUNTS') { openModal('mounts'); return; }
     if (item.key === 'TIMEZONE') {
       openModal('choice', {
         title: 'Часовой пояс (TIMEZONE)',
@@ -192,6 +194,19 @@
       });
       return;
     }
+    if (item.key === 'GUI_BACKEND') {
+      openModal('choice', {
+        title: 'Графический бэкенд WSLg (GUI_BACKEND)',
+        hint: 'Переключение применяется при следующем запуске Claude Desktop и Opera (переустановка не нужна).',
+        key: 'GUI_BACKEND',
+        allowCustom: false,
+        choices: [
+          ['x11 — через XWayland (рекомендуется: стабильно с Opera и Claude + GPU)', 'x11'],
+          ['wayland — нативный Wayland (экспериментально: Opera на WSLg может падать)', 'wayland'],
+        ],
+      });
+      return;
+    }
     openModal('field', item);
   }
 
@@ -221,7 +236,8 @@
       applyState(await api().set_autostart(checked));
     },
     async hideToTray() { await api().hide_to_tray(); },
-    async openReadme() { await api().open_readme(); },
+    openReadme() { openModal('help'); },
+    async openReadmeExternal() { await api().open_readme(); },
     async checkUpdates() {
       store.update.res = null;
       openModal('update', { loading: true });

@@ -104,7 +104,10 @@ WCG.components.SystemModals = {
             <div v-if="updFilesMore > 0" class="upd-file">… и ещё {{ updFilesMore }}</div>
           </div>
           <p v-if="updRes.needs_reprovision" class="hint">
-            После перезапуска откройте <b>⋯ Ещё → Обновить среду Ubuntu</b>, чтобы применить изменения внутри дистрибутива.
+            После перезапуска сверху появится жёлтый баннер с кнопкой <b>Обновить среду Ubuntu</b>, чтобы применить новые пакеты внутри WSL.
+          </p>
+          <p v-if="updRes.is_git_repo" class="hint" style="color:var(--warn)">
+            Обнаружена папка <b>.git</b>: обновление перезапишет локальные незакоммиченные правки в изменённых файлах.
           </p>
         </div>
         <div class="dialog-footer">

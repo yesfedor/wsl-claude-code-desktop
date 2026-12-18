@@ -12,6 +12,7 @@ lnk/
 *.tar
 *.tar.gz
 *.log
+.wcg-reprovision
 
 # Сборка .exe (PyInstaller) и GitLab Pages
 dist/

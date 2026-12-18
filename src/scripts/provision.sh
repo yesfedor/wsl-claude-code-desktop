@@ -35,12 +35,17 @@ TIMEZONE="${TIMEZONE:-auto}"
 LOCALE="${LOCALE:-en_US.UTF-8}"
 LOG_MAX_MB="${LOG_MAX_MB:-10}"
 INSTALL_CLAUDE_CLI="${INSTALL_CLAUDE_CLI:-1}"
+FS_ACCESS_MODE="${FS_ACCESS_MODE:-trusted}"
+AUTOMOUNT_ENABLED="false"
+[ "${FS_ACCESS_MODE,,}" = "all" ] && AUTOMOUNT_ENABLED="true"
 
 # --- 1. Пользователь и /etc/wsl.conf ------------------------------------------
 if ! id "$WSL_USER" >/dev/null 2>&1; then
   echo "==> Создаю пользователя $WSL_USER..."
   useradd -m -s /bin/bash -G sudo "$WSL_USER"
 fi
+# Доступ к /dev/dri/card0 и /dev/dri/renderD128 для аппаратного GPU-ускорения (d3d12_dri) в WSLg
+usermod -aG video,render "$WSL_USER" 2>/dev/null || true
 echo "${WSL_USER} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-${WSL_USER}-nopasswd"
 chmod 440 "/etc/sudoers.d/90-${WSL_USER}-nopasswd"
 
@@ -53,6 +58,10 @@ default=${WSL_USER}
 
 [interop]
 appendWindowsPath=false
+
+[automount]
+enabled=${AUTOMOUNT_ENABLED}
+mountFsTab=false
 EOF
 
 # Иконка дистрибутива для WSL 2.4+ / 3.x (меню «Пуск» и Windows Terminal)
@@ -73,7 +82,34 @@ echo "==> Ставлю базовые пакеты (git, wget, zsh, утилит
 apt-get update -qq
 apt-get install -y -qq \
   curl wget git zsh jq unzip socat ca-certificates gnupg iproute2 locales \
-  python3 dbus-x11 gnome-keyring libsecret-1-0 xdg-utils xclip wl-clipboard fonts-noto fonts-noto-color-emoji
+  python3 dbus-x11 gnome-keyring libsecret-1-0 xdg-utils desktop-file-utils xclip wl-clipboard adwaita-icon-theme fonts-noto fonts-noto-color-emoji
+apt-get install -y -qq --no-install-recommends pcmanfm || true
+if [ -x /usr/bin/pcmanfm ] && [ ! -e /usr/bin/nautilus ]; then
+  ln -sfn /usr/bin/pcmanfm /usr/local/bin/nautilus
+fi
+
+# Назначаем pcmanfm файловым менеджером по умолчанию (чтобы xdg-open . не открывал Opera!)
+USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+mkdir -p /etc/xdg "${USER_HOME}/.config" "${USER_HOME}/.config/gtk-3.0" "${USER_HOME}/.config/gtk-4.0"
+cat > /etc/xdg/mimeapps.list << 'EOF'
+[Default Applications]
+inode/directory=pcmanfm.desktop
+EOF
+cp /etc/xdg/mimeapps.list "${USER_HOME}/.config/mimeapps.list"
+
+# Тёмная тема GTK + нормальный курсор (чтобы Opera, Claude и pcmanfm выглядели аккуратно в тёмной Win11)
+cat > "${USER_HOME}/.config/gtk-3.0/settings.ini" << 'EOF'
+[Settings]
+gtk-application-prefer-dark-theme=1
+gtk-theme-name=Adwaita-dark
+gtk-cursor-theme-name=Adwaita
+gtk-cursor-theme-size=24
+EOF
+cp "${USER_HOME}/.config/gtk-3.0/settings.ini" "${USER_HOME}/.config/gtk-4.0/settings.ini"
+chown -R "${WSL_USER}:${WSL_USER}" "${USER_HOME}/.config"
 
 # Беспарольная связка ключей GNOME Keyring по умолчанию (чтобы Claude Desktop сохранял логин без всплывающих окон пароля)
 USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"
@@ -218,11 +254,39 @@ cat > /etc/opera/policies/managed/claude-guard.json << 'EOF'
 }
 EOF
 
-# Обёртка для запуска Opera строго на en-US, через X11 (в WSLg чинит скролл и общий буфер обмена с Windows 11)
+# Обёртка для запуска Opera строго на en-US с выбором бэкенда WSLg (wayland по умолчанию или x11) и без smooth-scroll «киселя»
+# Также отключаем системную серую рамку Weston (custom_chrome_frame=true), чтобы вкладки и кнопки были внутри окна Opera
+USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"
+mkdir -p "${USER_HOME}/.config/opera/Default"
+python3 - "${USER_HOME}/.config/opera/Default/Preferences" << 'PYEOF' || true
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = {}
+if p.exists():
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+b = data.setdefault("browser", {})
+if "custom_chrome_frame" not in b:
+    b["custom_chrome_frame"] = True
+p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+PYEOF
+chown -R "${WSL_USER}:${WSL_USER}" "${USER_HOME}/.config/opera"
+
 cat > /usr/local/bin/opera-en << 'EOF'
 #!/usr/bin/env bash
 unset DBUS_SESSION_BUS_ADDRESS
-OPERA_FLAGS=(--ozone-platform=x11 --lang=en-US --password-store=basic --enable-smooth-scrolling --log-level=3)
+BACKEND="${GUI_BACKEND:-}"
+if [ -z "$BACKEND" ] && [ -r /etc/claude-guard/config.env ]; then
+  BACKEND="$(awk -F= '$1=="GUI_BACKEND"{gsub(/["'\'' \r]/,"",$2); print $2}' /etc/claude-guard/config.env | tail -n 1)"
+fi
+BACKEND="${BACKEND:-x11}"
+if [ "${BACKEND,,}" = "wayland" ]; then
+  OPERA_FLAGS=(--ozone-platform=wayland --enable-features=WaylandWindowDecorations --disable-smooth-scrolling --lang=en-US --password-store=basic --log-level=3)
+else
+  OPERA_FLAGS=(--ozone-platform=x11 --disable-smooth-scrolling --lang=en-US --password-store=basic --log-level=3)
+fi
 if command -v dbus-run-session >/dev/null 2>&1; then
   exec dbus-run-session -- /usr/bin/opera "${OPERA_FLAGS[@]}" "$@"
 fi
@@ -426,6 +490,20 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
+cat > /etc/systemd/system/claude-mounts.service << 'EOF'
+[Unit]
+Description=Mount trusted Windows folders into WSL (drvfs)
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/claude-gate.sh apply-mounts --boot
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 # Отключаем дефолтный sing-box.service, чтобы не конфликтовал с sing-box-claude.service
 systemctl disable sing-box.service 2>/dev/null || true
 
@@ -437,7 +515,13 @@ if [ "$(cat /etc/claude-guard/transport.mode 2>/dev/null || echo xray)" = "xray"
 else
   systemctl disable xray-claude.service 2>/dev/null || true
 fi
-systemctl enable claude-netns.service sing-box-claude.service claude-portfwd.service claude-log-trim.timer 2>/dev/null || true
+systemctl enable claude-mounts.service claude-netns.service sing-box-claude.service claude-portfwd.service claude-log-trim.timer 2>/dev/null || true
+
+# Фиксируем SHA-256 применённого provision.sh, чтобы GUI точно знал, когда нужно нажать «Обновить среду Ubuntu»
+mkdir -p /etc/claude-guard
+if [ -f "$0" ]; then
+  sha256sum "$0" | awk '{print $1}' > /etc/claude-guard/provision.sha256
+fi
 
 echo ""
 echo "=================================================================="

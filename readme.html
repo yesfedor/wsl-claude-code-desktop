@@ -495,7 +495,11 @@
         <span>Открывает <code class="inline">cleanip.io</code> внутри изолированной Opera — удобно проверить чистоту IP, WebRTC, DNS и часовой пояс перед запуском Claude.</span>
       </div>
       <div class="btn-card">
-        <strong>Ярлыки</strong>
+        <strong>Папки Windows (⋯ Ещё)</strong>
+        <span>Управление доступом к диску: по умолчанию <code class="inline">/mnt/c</code> скрыт, добавляйте только нужные папки (<code class="inline">C:\dev\projects → /projects</code>).</span>
+      </div>
+      <div class="btn-card">
+        <strong>Ярлыки (⋯ Ещё)</strong>
         <span>Создаёт удобные ярлыки <code class="inline">claude.lnk</code> и <code class="inline">opera.lnk</code> в папке <code class="inline">lnk\</code> и на Рабочем столе.</span>
       </div>
       <div class="btn-card">
@@ -503,17 +507,43 @@
         <span>Нажатие на <b>×</b> прячет окно в трей рядом с часами. ПКМ по иконке — быстрый запуск Claude и Opera.</span>
       </div>
       <div class="btn-card">
-        <strong>Сброс ID</strong>
-        <span>Очищает данные <code class="inline">.claude</code> и генерирует новый системный ID, если нужно начать с чистого листа.</span>
+        <strong>Сброс ID (⋯ Ещё)</strong>
+        <span>Очищает данные <code class="inline">.claude</code>, связку ключей и генерирует новый системный ID, если нужно начать с чистого листа.</span>
       </div>
     </div>
   </section>
 
-  <!-- 4. Частые вопросы -->
+  <!-- 4. Доступ к папкам Windows (изоляция диска) -->
+  <section>
+    <h2>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.4 1.5h4.6A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>
+      4. Доступ к папкам Windows (изоляция диска)
+    </h2>
+
+    <div class="card">
+      <h3><span>По умолчанию: только разрешённые папки</span> <span class="badge ok">Безопасно</span></h3>
+      <p>Чтобы Claude и среда Ubuntu не видели личные файлы на всём диске <code class="inline">C:\</code>, по умолчанию включён режим <b>«Только разрешённые папки»</b> — диски <code class="inline">/mnt/c</code> и <code class="inline">/mnt/d</code> внутри Ubuntu полностью отключены.</p>
+      <ul>
+        <li>Откройте меню <b>⋯ Ещё → Папки Windows</b> (или строку <b>Доступ к ФС Windows</b> в параметрах).</li>
+        <li>Нажмите <b>+ Добавить папку</b>, выберите папку на Windows кнопкой <b>Обзор…</b> (например <code class="inline">C:\dev\projects</code>) и задайте удобный короткий путь в Ubuntu (например <code class="inline">/projects</code>).</li>
+        <li>Нажмите <b>Сохранить и применить</b> — папка и <b>все её подпапки</b> сразу станут доступны по короткому пути <code class="inline">/projects</code>, а подняться выше (<code class="inline">C:\dev</code>) внутри Ubuntu физически невозможно.</li>
+        <li>Если всё-таки нужен полный доступ ко всем дискам Windows, в этом же окне можно переключить режим на <b>«Вся ФС Windows»</b> (вернутся стандартные <code class="inline">/mnt/c</code>, <code class="inline">/mnt/d</code>).</li>
+      </ul>
+    </div>
+
+    <div class="infobar">
+      <svg viewBox="0 0 16 16" fill="none" stroke="#60cdff" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 5.2h.01"/></svg>
+      <div>
+        <strong>Защита от ошибок:</strong> встроенный валидатор не даст примонтировать корень диска (<code class="inline">C:\</code>), системные каталоги Windows (<code class="inline">C:\Windows</code>, <code class="inline">Program Files</code>) или перезаписать системные папки Linux (<code class="inline">/</code>, <code class="inline">/etc</code>, <code class="inline">/usr</code>, <code class="inline">/home</code>).
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Частые вопросы -->
   <section>
     <h2>
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.7c0 1.1-1.6 1.4-1.6 2.4M8 11.7h.01"/></svg>
-      4. Частые вопросы
+      5. Частые вопросы
     </h2>
 
     <details>

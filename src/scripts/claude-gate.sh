@@ -48,8 +48,12 @@ EXPECTED_CITY="${EXPECTED_CITY:-}"
 EXPECTED_COLO="${EXPECTED_COLO:-}"
 TIMEZONE="${TIMEZONE:-auto}"
 LOCALE="${LOCALE:-en_US.UTF-8}"
+GUI_BACKEND="${GUI_BACKEND:-x11}"
+FS_ACCESS_MODE="${FS_ACCESS_MODE:-trusted}"
+TRUSTED_MOUNTS="${TRUSTED_MOUNTS:-}"
 TZ_RUNTIME_FILE="/run/claude-guard.tz"
 GEO_RUNTIME_FILE="/run/claude-guard.geo"
+ACTIVE_MOUNTS_FILE="/var/lib/claude-guard/active-mounts"
 
 sync_geo_and_timezone() {
   local raw="" got_country="" got_region="" got_city="" detected_tz=""
@@ -280,6 +284,11 @@ exec_in_netns() {
     ln -sfn "/mnt/wslg/runtime-dir/${wdisp}.lock" "${xdg_rt}/${wdisp}.lock"
   fi
 
+  # Если текущая папка недоступна пользователю (например /root при отключённом /mnt/c) — переходим в его HOME
+  if [[ "$PWD" == "/root" || "$PWD" == /root/* ]] || ! sudo -u "$WSL_USER" test -r . -a -x . 2>/dev/null; then
+    cd "$user_home" 2>/dev/null || cd /
+  fi
+
   exec ip netns exec "$NS" sudo -u "$WSL_USER" env \
     -u DBUS_SESSION_BUS_ADDRESS \
     HOME="$user_home" \
@@ -292,6 +301,9 @@ exec_in_netns() {
     WAYLAND_DISPLAY="$wdisp" \
     XDG_RUNTIME_DIR="$xdg_rt" \
     PULSE_SERVER="$pulse" \
+    GUI_BACKEND="$GUI_BACKEND" \
+    XCURSOR_THEME="Adwaita" \
+    XCURSOR_SIZE="24" \
     BROWSER="/usr/local/bin/opera-en" \
     "$@"
 }
@@ -321,16 +333,22 @@ cmd_desktop() {
   ensure_vpn_started
   cmd_verify_netns
   ensure_default_keyring
-  echo "==> Запускаю Claude Desktop внутри $NS..."
-  # --ozone-platform=x11 чинит скролл и общий буфер обмена в WSLg;
+  local gui_flags=()
+  if [ "${GUI_BACKEND,,}" = "wayland" ]; then
+    gui_flags=(--ozone-platform=wayland --enable-features=WaylandWindowDecorations --disable-smooth-scrolling --log-level=3)
+  else
+    gui_flags=(--ozone-platform=x11 --disable-smooth-scrolling --log-level=3)
+  fi
+  echo "==> Запускаю Claude Desktop внутри $NS (графика: ${GUI_BACKEND})..."
+  # --disable-smooth-scrolling убирает рывки поверх RDP-скролла WSLg;
   # gnome-keyring-daemon + gnome-libsecret сохраняет сессию входа без всплывающего окна пароля
   if command -v gnome-keyring-daemon >/dev/null 2>&1; then
     exec_in_netns dbus-run-session -- bash -c '
       eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null || true)"
-      exec claude-desktop --ozone-platform=x11 --password-store=gnome-libsecret --enable-smooth-scrolling --log-level=3
-    '
+      exec claude-desktop --password-store=gnome-libsecret "$@"
+    ' _ "${gui_flags[@]}"
   else
-    exec_in_netns dbus-run-session -- claude-desktop --ozone-platform=x11 --password-store=basic --enable-smooth-scrolling --log-level=3
+    exec_in_netns dbus-run-session -- claude-desktop --password-store=basic "${gui_flags[@]}"
   fi
 }
 
@@ -376,6 +394,12 @@ cmd_status() {
   fi
   echo "  sing-box-claude: $(systemctl is-active sing-box-claude.service 2>/dev/null || echo inactive)"
   echo "  claude-portfwd:  $(systemctl is-active claude-portfwd.service 2>/dev/null || echo inactive) (ports: ${FORWARD_PORTS:-none})"
+  echo "  fs-access-mode:  ${FS_ACCESS_MODE} (mounts: $(wc -l < "$ACTIVE_MOUNTS_FILE" 2>/dev/null || echo 0))"
+  if [ -s "$ACTIVE_MOUNTS_FILE" ]; then
+    while IFS='|' read -r mp wp; do
+      [ -n "$mp" ] && echo "    • ${wp}  ->  ${mp}"
+    done < "$ACTIVE_MOUNTS_FILE"
+  fi
   echo ""
   echo "=== Маршруты внутри netns $NS ==="
   ip -n "$NS" route show 2>/dev/null || echo "  (netns не создан)"
@@ -500,6 +524,115 @@ cmd_install_xray() {
   cmd_status
 }
 
+is_safe_linux_mount_path() {
+  local p="$1"
+  [[ "$p" =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] || return 1
+  case "$p" in
+    /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/libx32|/lost+found|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+      return 1 ;;
+    /bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib32/*|/lib64/*|/media/*|/mnt/*|/proc/*|/root/*|/run/*|/sbin/*|/sys/*|/usr/*|/var/*)
+      return 1 ;;
+  esac
+  [[ "$p" == *"/.."* ]] && return 1
+  return 0
+}
+
+cmd_apply_mounts() {
+  local boot_mode="0"
+  [ "${1:-}" = "--boot" ] && boot_mode="1"
+
+  local want_auto="false"
+  [ "${FS_ACCESS_MODE,,}" = "all" ] && want_auto="true"
+
+  # Синхронизируем [automount] в /etc/wsl.conf и сообщаем GUI, если нужен перезапуск дистрибутива
+  local cur_auto="true"
+  if [ -f /etc/wsl.conf ] && grep -qiE '^\s*enabled\s*=\s*false' /etc/wsl.conf; then
+    cur_auto="false"
+  fi
+  if [ "$boot_mode" = "0" ] && [ "$cur_auto" != "$want_auto" ]; then
+    cat > /etc/wsl.conf << EOF
+[boot]
+systemd=true
+
+[user]
+default=${WSL_USER}
+
+[interop]
+appendWindowsPath=false
+
+[automount]
+enabled=${want_auto}
+mountFsTab=false
+EOF
+    echo "[MOUNTS RESTART_NEEDED] /etc/wsl.conf обновлён: automount.enabled=${want_auto}"
+  fi
+
+  mkdir -p /var/lib/claude-guard
+  local user_uid user_gid
+  user_uid="$(id -u "$WSL_USER")"
+  user_gid="$(id -g "$WSL_USER")"
+
+  # Собираем желаемый список точек монтирования
+  declare -A desired=()
+  local order=()
+  if [ -n "$TRUSTED_MOUNTS" ]; then
+    IFS=';' read -ra pairs <<< "$TRUSTED_MOUNTS"
+    for pair in "${pairs[@]}"; do
+      pair="$(printf '%s' "$pair" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      [ -z "$pair" ] && continue
+      [[ "$pair" == *"=>"* ]] || continue
+      local wp="${pair%%=>*}"
+      local lp="${pair#*=>}"
+      wp="$(printf '%s' "$wp" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      lp="$(printf '%s' "$lp" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      [ ${#lp} -gt 1 ] && lp="${lp%/}"
+      if ! is_safe_linux_mount_path "$lp"; then
+        echo "[MOUNTS WARN] Пропущена небезопасная точка монтирования: $lp" >&2
+        continue
+      fi
+      desired["$lp"]="$wp"
+      order+=("$lp")
+    done
+  fi
+
+  # Размонтируем ранее смонтированные точки, которые убрали или переназначили
+  if [ -f "$ACTIVE_MOUNTS_FILE" ]; then
+    while IFS='|' read -r old_lp old_wp; do
+      [ -z "$old_lp" ] && continue
+      if [ -z "${desired[$old_lp]+x}" ] || [ "${desired[$old_lp]}" != "$old_wp" ]; then
+        if mountpoint -q "$old_lp" 2>/dev/null; then
+          umount -l "$old_lp" 2>/dev/null || true
+          echo "[MOUNTS] Размонтировано: $old_lp"
+        fi
+      fi
+    done < "$ACTIVE_MOUNTS_FILE"
+  fi
+
+  # Монтируем актуальные папки Windows (подпапки доступны автоматически)
+  local new_state=""
+  local mounted_cnt=0
+  for lp in "${order[@]}"; do
+    local wp="${desired[$lp]}"
+    mkdir -p "$lp"
+    chown "${user_uid}:${user_gid}" "$lp" 2>/dev/null || true
+    if ! mountpoint -q "$lp" 2>/dev/null; then
+      if mount -t drvfs "$wp" "$lp" -o "metadata,uid=${user_uid},gid=${user_gid},umask=022"; then
+        echo "[MOUNTS] Смонтировано: ${wp} -> ${lp}"
+      else
+        echo "[MOUNTS FAIL] Не удалось смонтировать: ${wp} -> ${lp}" >&2
+        continue
+      fi
+    else
+      echo "[MOUNTS] Уже активно: ${wp} -> ${lp}"
+    fi
+    new_state+="${lp}|${wp}"$'\n'
+    mounted_cnt=$((mounted_cnt + 1))
+  done
+
+  printf '%s' "$new_state" > "$ACTIVE_MOUNTS_FILE"
+  echo "[MOUNTS OK] Режим=${FS_ACCESS_MODE}, активных папок=${mounted_cnt}"
+}
+
 case "${1:-}" in
   verify-probe)    cmd_verify_probe ;;
   verify-and-open) cmd_verify_and_open ;;
@@ -512,9 +645,10 @@ case "${1:-}" in
   run)             shift; cmd_run "$@" ;;
   status)          cmd_status ;;
   install-xray)    shift; cmd_install_xray "${1:-}" ;;
+  apply-mounts)    shift; cmd_apply_mounts "$@" ;;
   reset-id)        shift; cmd_reset_id "$@" ;;
   *)
-    echo "Использование: $0 {verify-probe|verify-and-open|close|verify-netns|desktop|run <cmd>|status|install-xray [ver]|reset-id [--with-opera]}" >&2
+    echo "Использование: $0 {verify-probe|verify-and-open|close|verify-netns|desktop|run <cmd>|status|install-xray [ver]|apply-mounts [--boot]|reset-id [--with-opera]}" >&2
     exit 1
     ;;
 esac

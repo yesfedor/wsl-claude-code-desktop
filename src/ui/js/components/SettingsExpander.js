@@ -31,6 +31,14 @@ WCG.components.SettingsExpander = {
           cls = raw ? 'ok' : 'warn';
         } else if (key === 'INSTALL_CLAUDE_CLI') {
           shown = raw === '1' ? 'Да (1)' : 'Нет (0)';
+        } else if (key === 'FS_ACCESS_MODE') {
+          const isAll = (raw || 'trusted').toLowerCase() === 'all';
+          shown = isAll ? 'Вся ФС Windows (/mnt/c)' : 'Только выбранные папки';
+          cls = isAll ? 'warn' : 'ok';
+        } else if (key === 'TRUSTED_MOUNTS') {
+          const cnt = (raw || '').split(';').map(x => x.trim()).filter(x => x.includes('=>')).length;
+          shown = cnt > 0 ? `Папок: ${cnt} (${raw})` : '(не заданы — нажмите, чтобы добавить)';
+          cls = cnt > 0 ? 'ok' : '';
         }
         return { item, key, shown, cls };
       });

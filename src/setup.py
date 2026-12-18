@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import ctypes
 from ctypes import wintypes
+import hashlib
 import io
 import json
 import os
@@ -95,6 +96,9 @@ DEFAULTS: dict[str, str] = {
     "LOG_MAX_MB": "10",
     "INSTALL_CLAUDE_CLI": "1",
     "FORWARD_PORTS": "3000,5173,8000,8080",
+    "FS_ACCESS_MODE": "trusted",
+    "TRUSTED_MOUNTS": "",
+    "GUI_BACKEND": "x11",
     "TRAY_ON_CLOSE": "1",
     "START_MINIMIZED": "0",
 }
@@ -116,8 +120,11 @@ FIELD_META: list[dict[str, str]] = [
     {"key": "TIMEZONE", "label": "Часовой пояс", "desc": "auto — синхронизация по IP VPN, либо America/New_York"},
     {"key": "TRAFFIC_MODE", "label": "Режим «мини-ТСПУ»", "desc": "all_vpn (блок .ru / IPv6 / STUN) или strict (белый список доменов)"},
     {"key": "FORWARD_PORTS", "label": "Проброс портов (Win←WSL)", "desc": "Dev-порты на Windows localhost: 3000,5173,8000 или 8080:80"},
+    {"key": "FS_ACCESS_MODE", "label": "Доступ к ФС Windows", "desc": "trusted — только выбранные папки (/mnt/c скрыт); all — все диски Windows"},
+    {"key": "TRUSTED_MOUNTS", "label": "Разрешённые папки (mount)", "desc": "Пары Win⇒Ubuntu, например C:\\dev\\projects=>/projects (подпапки доступны)"},
     {"key": "LOG_MAX_MB", "label": "Лимит лога (МБ)", "desc": "Максимальный размер /var/log/claude-guard/sing-box.log"},
     {"key": "INSTALL_CLAUDE_CLI", "label": "Claude Code CLI", "desc": "1 — ставить консольный claude, 0 — только Desktop"},
+    {"key": "GUI_BACKEND", "label": "Графика WSLg (X11/Wayland)", "desc": "x11 — стабильный режим для Opera и Claude с GPU (рекомендуется); wayland — эксперимент"},
 ]
 
 INSTALL_STEPS = [
@@ -190,6 +197,79 @@ def apply_win32_window_style(title: str, ico_path: Path) -> None:
                 user32.PostMessageW(hwnd, WM_SETICON, 0, hicon_small)
     except Exception:
         pass
+
+
+def get_max_monitor_refresh_hz() -> int:
+    """Определяет максимальную текущую частоту обновления мониторов Windows (EnumDisplaySettingsW, без WMI/админа)."""
+    if sys.platform != "win32":
+        return 60
+    try:
+        class _DEVMODEW(ctypes.Structure):
+            _fields_ = [
+                ("dmDeviceName", wintypes.WCHAR * 32), ("dmSpecVersion", wintypes.WORD),
+                ("dmDriverVersion", wintypes.WORD), ("dmSize", wintypes.WORD),
+                ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
+                ("dmPositionX", ctypes.c_long), ("dmPositionY", ctypes.c_long),
+                ("dmDisplayOrientation", wintypes.DWORD), ("dmDisplayFixedOutput", wintypes.DWORD),
+                ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
+                ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short),
+                ("dmCollate", ctypes.c_short), ("dmFormName", wintypes.WCHAR * 32),
+                ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
+                ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD),
+                ("dmDisplayFlags", wintypes.DWORD), ("dmDisplayFrequency", wintypes.DWORD),
+                ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
+                ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD),
+                ("dmReserved1", wintypes.DWORD), ("dmReserved2", wintypes.DWORD),
+                ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD),
+            ]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        dm = _DEVMODEW()
+        dm.dmSize = ctypes.sizeof(_DEVMODEW)
+        max_hz = 60
+        for idx in range(1, 17):
+            if user32.EnumDisplaySettingsW(f"\\\\.\\DISPLAY{idx}", -1, ctypes.byref(dm)):
+                freq = int(dm.dmDisplayFrequency)
+                if 60 <= freq <= 240 and freq > max_hz:
+                    max_hz = freq
+        return max_hz
+    except Exception:
+        return 60
+
+
+def sync_wslg_refresh_rate() -> tuple[int, bool]:
+    """Если монитор > 60 Гц, прописывает WESTON_RDP_MONITOR_REFRESH_RATE в %USERPROFILE%\\.wslgconfig (без админа)."""
+    hz = get_max_monitor_refresh_hz()
+    if sys.platform != "win32" or hz <= 60:
+        return hz, False
+
+    cfg_path = Path.home() / ".wslgconfig"
+    target_line = f"WESTON_RDP_MONITOR_REFRESH_RATE={hz}"
+    lines = cfg_path.read_text(encoding="utf-8", errors="ignore").splitlines() if cfg_path.exists() else []
+
+    sec_idx = next((i for i, ln in enumerate(lines) if ln.strip().lower() == "[system-distro-env]"), None)
+    if sec_idx is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.extend(["[system-distro-env]", target_line])
+        cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        return hz, True
+
+    end_idx = len(lines)
+    for i in range(sec_idx + 1, len(lines)):
+        if lines[i].strip().startswith("["):
+            end_idx = i
+            break
+        if lines[i].strip().upper().startswith("WESTON_RDP_MONITOR_REFRESH_RATE="):
+            if lines[i].strip() == target_line:
+                return hz, False
+            lines[i] = target_line
+            cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+            return hz, True
+
+    lines.insert(end_idx, target_line)
+    cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return hz, True
 
 
 def build_small_icon_data_url(png_path: Path) -> str:
@@ -279,6 +359,9 @@ TRAFFIC_MODE={cfg["TRAFFIC_MODE"]}
 LOG_MAX_MB={cfg["LOG_MAX_MB"]}
 INSTALL_CLAUDE_CLI={cfg["INSTALL_CLAUDE_CLI"]}
 FORWARD_PORTS={cfg["FORWARD_PORTS"]}
+FS_ACCESS_MODE={cfg["FS_ACCESS_MODE"]}
+TRUSTED_MOUNTS={cfg["TRUSTED_MOUNTS"]}
+GUI_BACKEND={cfg["GUI_BACKEND"]}
 TRAY_ON_CLOSE={cfg["TRAY_ON_CLOSE"]}
 START_MINIMIZED={cfg["START_MINIMIZED"]}
 """
@@ -327,6 +410,152 @@ def inspect_vpn_uri(uri: str) -> dict:
         }
     except Exception as e:
         return {"ok": False, "summary": f"Ошибка разбора URI: {e}", "resolved": ""}
+
+
+_FORBIDDEN_LINUX_EXACT = {
+    "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64",
+    "/libx32", "/lost+found", "/media", "/mnt", "/opt", "/proc", "/root", "/run",
+    "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var",
+}
+_FORBIDDEN_LINUX_PREFIXES = (
+    "/bin/", "/boot/", "/dev/", "/etc/", "/lib/", "/lib32/", "/lib64/",
+    "/media/", "/mnt/", "/proc/", "/root/", "/run/", "/sbin/", "/sys/",
+    "/usr/", "/var/",
+)
+_FORBIDDEN_WIN_ROOTS = {
+    "windows", "program files", "program files (x86)", "programdata",
+    "system volume information", "$recycle.bin", "recovery", "users",
+}
+_BAD_PATH_CHARS_RE = re.compile(r'["\'`$;\|\r\n<>\*\?]')
+_LINUX_PATH_RE = re.compile(r"^/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+_WIN_PATH_RE = re.compile(r"^[A-Za-z]:\\.+")
+
+
+def parse_trusted_mounts(raw: str) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for part in (raw or "").split(";"):
+        part = part.strip()
+        if not part or "=>" not in part:
+            continue
+        w, l = part.split("=>", 1)
+        items.append({"win": w.strip(), "linux": l.strip()})
+    return items
+
+
+def format_trusted_mounts(items: list[dict[str, str]]) -> str:
+    cleaned = []
+    for it in items:
+        w = str(it.get("win") or "").strip().replace("/", "\\").rstrip("\\")
+        l = str(it.get("linux") or "").strip()
+        if len(l) > 1:
+            l = l.rstrip("/")
+        if w or l:
+            cleaned.append(f"{w}=>{l}")
+    return ";".join(cleaned)
+
+
+def validate_trusted_mounts(items: list[dict[str, str]], check_exists: bool = True) -> dict:
+    """Строгий валидатор пар Windows-папка => точка монтирования Ubuntu."""
+    errors: list[dict] = []
+    warnings: list[dict] = []
+    norm_items: list[dict[str, str]] = []
+    seen_win: dict[str, int] = {}
+    seen_linux: dict[str, int] = {}
+
+    for idx, it in enumerate(items):
+        raw_w = str(it.get("win") or "").strip().replace("/", "\\")
+        raw_l = str(it.get("linux") or "").strip()
+        if not raw_w and not raw_l:
+            continue
+        w = raw_w.rstrip("\\") if len(raw_w) > 3 else raw_w
+        l = raw_l.rstrip("/") if len(raw_l) > 1 else raw_l
+
+        row_err = []
+        if not w:
+            row_err.append("Укажите путь к папке Windows")
+        elif "=>" in w or _BAD_PATH_CHARS_RE.search(w):
+            row_err.append("Путь Windows содержит запрещённые символы")
+        elif not _WIN_PATH_RE.match(w) or len(w) <= 3:
+            row_err.append("Нужна конкретная папка с диском (например C:\\dev\\projects), корень диска (C:\\) запрещён")
+        else:
+            rel_after_drive = w[3:].strip("\\").lower()
+            first_seg = rel_after_drive.split("\\", 1)[0]
+            if rel_after_drive in _FORBIDDEN_WIN_ROOTS or first_seg in ("windows", "program files", "program files (x86)", "programdata", "system volume information", "$recycle.bin", "recovery"):
+                row_err.append("Системные папки Windows (Windows, Program Files, Users целиком) монтировать запрещено")
+            elif check_exists and sys.platform == "win32" and not Path(w).is_dir():
+                row_err.append(f"Папка не найдена на диске: {w}")
+
+        if not l:
+            row_err.append("Укажите путь в Ubuntu (например /projects)")
+        elif not l.startswith("/"):
+            row_err.append("Путь в Ubuntu должен начинаться с / (например /projects)")
+        elif ".." in l.split("/") or "//" in raw_l:
+            row_err.append("Путь в Ubuntu не должен содержать '..' или '//'")
+        elif not _LINUX_PATH_RE.match(l):
+            row_err.append("В пути Ubuntu разрешены только латиница, цифры, '-', '_', '.' и '/' (без пробелов)")
+        elif l in _FORBIDDEN_LINUX_EXACT or any(l.startswith(p) for p in _FORBIDDEN_LINUX_PREFIXES):
+            row_err.append(f"Системный путь {l} запрещён — выберите свой (например /projects или /home/ubuntu/work)")
+
+        w_low = w.lower()
+        if w_low and w_low in seen_win:
+            row_err.append("Дубликат папки Windows")
+        if l and l in seen_linux:
+            row_err.append(f"Точка монтирования {l} уже занята другой строкой")
+
+        if row_err:
+            errors.append({"index": idx, "message": "; ".join(row_err)})
+        else:
+            seen_win[w_low] = idx
+            seen_linux[l] = idx
+            norm_items.append({"win": w, "linux": l})
+
+    # Проверка перекрытий точек монтирования Linux (/projects и /projects/sub) и вложенных Windows-папок
+    for i, a in enumerate(norm_items):
+        for j, b in enumerate(norm_items):
+            if i == j:
+                continue
+            if b["linux"].startswith(a["linux"] + "/"):
+                errors.append({
+                    "index": seen_linux[b["linux"]],
+                    "message": f"Перекрытие точек монтирования: {b['linux']} внутри {a['linux']}",
+                })
+            if b["win"].lower().startswith(a["win"].lower() + "\\"):
+                warnings.append({
+                    "index": seen_win[b["win"].lower()],
+                    "message": f"Папка уже находится внутри {a['win']} (подпапки монтируются автоматически)",
+                })
+
+    return {"ok": len(errors) == 0, "errors": errors, "warnings": warnings, "items": norm_items}
+
+
+def _push_file_to_wsl(
+    distro: str,
+    local_path: Path,
+    remote_path: str,
+    chmod: str = "",
+    normalize_lf: bool = True,
+) -> bool:
+    """Копирует файл в WSL через stdin — работает даже при [automount] enabled=false (без /mnt/c)."""
+    try:
+        data = local_path.read_bytes()
+        if normalize_lf:
+            data = data.replace(b"\r\n", b"\n")
+        cmd_str = f"mkdir -p \"$(dirname '{remote_path}')\" && cat > '{remote_path}'"
+        if chmod:
+            cmd_str += f" && chmod {chmod} '{remote_path}'"
+        sub_env = dict(os.environ)
+        sub_env["WSL_UTF8"] = "1"
+        r = subprocess.run(
+            ["wsl", "-d", distro, "-u", "root", "--", "bash", "-c", cmd_str],
+            input=data,
+            capture_output=True,
+            env=sub_env,
+            timeout=30,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
 
 
 def get_powershell_exe() -> str:
@@ -432,6 +661,52 @@ def check_system_prereqs(wsl_dir: str, wsl_ver_raw: str = "") -> list[dict[str, 
     return checks
 
 
+def _local_provision_sha256() -> str:
+    """SHA-256 текущего src/scripts/provision.sh (LF-нормализованного), совпадает с /etc/claude-guard/provision.sha256."""
+    p = SRC_DIR / "scripts" / "provision.sh"
+    if not p.exists():
+        return ""
+    try:
+        return hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    except OSError:
+        return ""
+
+
+def _exe_is_stale() -> bool:
+    """Для собранного .exe проверяет, не новее ли исходники src/ на диске, чем сам .exe."""
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        exe_mtime = Path(sys.executable).resolve().stat().st_mtime
+        if not SRC_DIR.is_dir():
+            return False
+        for p in SRC_DIR.rglob("*"):
+            if not p.is_file():
+                continue
+            rel = str(p.relative_to(SRC_DIR)).replace("\\", "/")
+            if "__pycache__" in rel or rel.endswith(".pyc") or rel.startswith("build/"):
+                continue
+            if p.suffix.lower() in (".py", ".html", ".css", ".js"):
+                if p.stat().st_mtime > exe_mtime + 2.0:
+                    return True
+        return False
+    except OSError:
+        return False
+
+
+def _clean_pyinstaller_env() -> dict[str, str]:
+    """Полностью очищает окружение от переменных и PATH-хвостов PyInstaller --onefile (Temp\\_MEI...)."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("_MEIPASS2", "PYTHONHOME", "PYTHONPATH") and not k.startswith("_PYI_")
+    }
+    if "PATH" in env:
+        parts = [p for p in env["PATH"].split(os.pathsep) if p and not re.search(r"\\_MEI[0-9A-Za-z]+", p, re.I)]
+        env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
 def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
     if not shutil.which("wsl"):
         return {
@@ -440,6 +715,7 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
             "distros": [],
             "running_distros": [],
             "vpn_service": "unknown",
+            "needs_provision_update": False,
             "prereqs": check_system_prereqs(wsl_dir, ""),
         }
     ver = "WSL установлен"
@@ -471,17 +747,35 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
     except Exception:
         pass
 
+    reprov_marker = ROOT_DIR / ".wcg-reprovision"
     vpn_service = "stopped"
+    needs_provision_update = (distro_name in distros) and reprov_marker.exists()
     if distro_name in running:
         try:
             r = subprocess.run(
-                ["wsl", "-d", distro_name, "-u", "root", "--", "systemctl", "is-active", "sing-box-claude.service"],
+                [
+                    "wsl", "-d", distro_name, "-u", "root", "--", "bash", "-c",
+                    "systemctl is-active sing-box-claude.service 2>/dev/null || true; "
+                    "echo '---SHA---'; "
+                    "cat /etc/claude-guard/provision.sha256 2>/dev/null || true",
+                ],
                 capture_output=True,
-                timeout=4,
+                timeout=5,
                 creationflags=CREATE_NO_WINDOW,
             )
-            st = r.stdout.decode("utf-8", errors="ignore").strip()
+            out = r.stdout.decode("utf-8", errors="ignore")
+            parts = out.split("---SHA---", 1)
+            st = parts[0].strip().splitlines()[0].strip() if parts[0].strip() else ""
             vpn_service = "active" if st == "active" else (st or "inactive")
+            remote_sha = parts[1].strip() if len(parts) > 1 else ""
+            local_sha = _local_provision_sha256()
+            if local_sha:
+                if remote_sha == local_sha:
+                    needs_provision_update = False
+                    if reprov_marker.exists():
+                        reprov_marker.unlink(missing_ok=True)
+                else:
+                    needs_provision_update = True
         except Exception:
             vpn_service = "unknown"
 
@@ -491,6 +785,7 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
         "distros": distros,
         "running_distros": running,
         "vpn_service": vpn_service,
+        "needs_provision_update": needs_provision_update,
         "prereqs": check_system_prereqs(wsl_dir, ver_raw),
     }
 
@@ -579,6 +874,7 @@ def _update_norm(rel: str, data: bytes) -> bytes:
 def analyze_update_zip(zip_path: Path, out_dir: Path, target_root: Path) -> dict:
     """Сравнивает архив GitHub с локальными файлами (без учёта CRLF/LF); изменённые файлы кладёт в out_dir."""
     changed: list[str] = []
+    remote_files: set[str] = set()
     with zipfile.ZipFile(zip_path) as zf:
         infos = [i for i in zf.infolist() if not i.is_dir()]
         if not infos:
@@ -590,6 +886,7 @@ def analyze_update_zip(zip_path: Path, out_dir: Path, target_root: Path) -> dict
             rel = info.filename[len(prefix):]
             if not _update_rel_ok(rel):
                 continue
+            remote_files.add(rel)
             data = zf.read(info)
             local = target_root / rel
             if local.exists():
@@ -602,8 +899,27 @@ def analyze_update_zip(zip_path: Path, out_dir: Path, target_root: Path) -> dict
             staged.parent.mkdir(parents=True, exist_ok=True)
             staged.write_bytes(data)
             changed.append(rel)
+
+    # Находим устаревшие удалённые файлы UI (например старый src/ui.html или удалённые компоненты в src/ui/)
+    removed: list[str] = []
+    legacy_ui = target_root / "src" / "ui.html"
+    if legacy_ui.is_file() and "src/ui.html" not in remote_files:
+        removed.append("src/ui.html")
+    local_ui_dir = target_root / "src" / "ui"
+    if local_ui_dir.is_dir():
+        for p in local_ui_dir.rglob("*"):
+            if p.is_file():
+                rel = str(p.relative_to(target_root)).replace("\\", "/")
+                if rel not in remote_files:
+                    removed.append(rel)
+
     changed.sort()
-    return {"files": changed, "needs_reprovision": "src/scripts/provision.sh" in changed}
+    removed.sort()
+    return {
+        "files": changed,
+        "removed": removed,
+        "needs_reprovision": "src/scripts/provision.sh" in changed,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -622,6 +938,7 @@ class GuardBackend:
             "distros": [],
             "running_distros": [],
             "vpn_service": "checking",
+            "needs_provision_update": False,
             "wsl_checking": True,
             "prereqs": [],
         }
@@ -630,7 +947,9 @@ class GuardBackend:
         self._xray_releases_cache: list[dict[str, str]] | None = None
         self._eval_queue: queue.Queue[str] = queue.Queue()
         self._ready = False
+        self._update_lock = threading.Lock()
         self._update_checking = False
+        self._update_silent = True
         self._pending_update: dict | None = None
         self._update_tmp: Path | None = None
         threading.Thread(target=self._eval_loop, daemon=True).start()
@@ -684,6 +1003,7 @@ class GuardBackend:
             "distros": self._sys_info["distros"],
             "running_distros": self._sys_info.get("running_distros", []),
             "vpn_service": self._sys_info.get("vpn_service", "unknown"),
+            "needs_provision_update": bool(self._sys_info.get("needs_provision_update", False)),
             "prereqs": self._sys_info.get("prereqs", []),
             "last_trace": self._last_trace,
             "last_geo": self._last_geo,
@@ -744,8 +1064,12 @@ class GuardBackend:
         self._cfg = load_env(ENV_FILE)
         self._cfg[key] = value
         save_env(ENV_FILE, self._cfg)
+        extra_note = ""
+        if key == "GUI_BACKEND" and self._cfg.get("WSL_DISTRO") in self._sys_info.get("distros", []):
+            if _push_file_to_wsl(self._cfg["WSL_DISTRO"], ENV_FILE, "/etc/claude-guard/config.env", chmod="600"):
+                extra_note = " (применится при следующем запуске Claude / Opera)"
         st = self._build_state_payload()
-        st["_log"] = f"Сохранено: {key} = {mask_uri(value) if key == 'VPN_URI' else value}"
+        st["_log"] = f"Сохранено: {key} = {mask_uri(value) if key == 'VPN_URI' else value}{extra_note}"
         return st
 
     def set_autostart(self, enabled: bool) -> dict:
@@ -764,134 +1088,308 @@ class GuardBackend:
         else:
             self._js_log("Файл readme.html не найден рядом со скриптом.", "log-warn")
 
-    # ----- Обновление приложения -----------------------------------------------------
-    def check_updates(self, silent: bool = False) -> None:
-        """Скачивает актуальный архив с GitHub и сравнивает с локальными файлами. Результат — в window._onUpdateResult."""
-        if self._update_checking:
+    def get_readme_html(self) -> dict:
+        """Возвращает HTML офлайн-инструкции с встроенной иконкой для показа в модалке внутри приложения."""
+        if not README_HTML.exists():
+            return {"ok": False, "error": "Файл readme.html не найден."}
+        try:
+            html = README_HTML.read_text(encoding="utf-8")
+            icon_url = build_small_icon_data_url(ICON_PNG)
+            if icon_url:
+                html = html.replace('src="src/assets/app.png"', f'src="{icon_url}"')
+            return {"ok": True, "html": html}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def pick_trusted_folder(self) -> dict | None:
+        """Открывает диалог выбора Windows-папки для доверенного монтирования в Ubuntu."""
+        if not self._window:
+            return None
+        dlg = getattr(getattr(webview, "FileDialog", None), "FOLDER", getattr(webview, "FOLDER_DIALOG", 20))
+        res = self._window.create_file_dialog(dlg, directory=str(Path.home()))
+        if not res:
+            return None
+        chosen = Path(res[0] if isinstance(res, (list, tuple)) else res)
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", chosen.name.strip()).strip("-").lower() or "shared"
+        if f"/{slug}" in _FORBIDDEN_LINUX_EXACT:
+            slug = f"win-{slug}"
+        return {"win": str(chosen), "suggested_linux": f"/{slug}"}
+
+    def validate_mounts(self, items: list[dict[str, str]]) -> dict:
+        return validate_trusted_mounts(items, check_exists=True)
+
+    def save_mounts(self, mode: str, items: list[dict[str, str]], apply_now: bool) -> dict:
+        mode = "all" if str(mode).strip().lower() == "all" else "trusted"
+        val = validate_trusted_mounts(items, check_exists=True)
+        if not val["ok"]:
+            return {"ok": False, "errors": val["errors"], "warnings": val["warnings"]}
+
+        self._cfg = load_env(ENV_FILE)
+        old_mode = self._cfg.get("FS_ACCESS_MODE", "trusted")
+        self._cfg["FS_ACCESS_MODE"] = mode
+        self._cfg["TRUSTED_MOUNTS"] = format_trusted_mounts(val["items"])
+        save_env(ENV_FILE, self._cfg)
+        self._js_log(
+            f"Доступ к ФС сохранён: режим={mode}, папок={len(val['items'])}",
+            "log-ok",
+        )
+        st = self._build_state_payload()
+        distro = self._cfg["WSL_DISTRO"]
+        if apply_now and distro in self._sys_info.get("distros", []):
+            mode_changed = old_mode != mode
+            self._apply_mounts_bg(distro, mode_changed)
+        return {"ok": True, "state": st, "warnings": val["warnings"]}
+
+    def _apply_mounts_bg(self, distro: str, mode_changed: bool) -> None:
+        if self._busy:
+            self._js_log("Дождитесь завершения текущей операции…", "log-warn")
             return
 
         def worker() -> None:
+            self._busy = True
+            title = "Применение настроек доступа к папкам Windows"
+            self._eval("_onTaskStart", {"title": title, "kind": "mounts", "steps": []})
+            self._js_log(f"--- {title} ---", "log-info")
+            try:
+                if not _push_file_to_wsl(distro, ENV_FILE, "/etc/claude-guard/config.env", chmod="600"):
+                    raise RuntimeError("Не удалось передать .env внутрь WSL")
+                if not _push_file_to_wsl(distro, SRC_DIR / "scripts" / "claude-gate.sh", "/usr/local/bin/claude-gate.sh", chmod="755"):
+                    raise RuntimeError("Не удалось обновить claude-gate.sh внутри WSL")
+
+                sub_env = dict(os.environ)
+                sub_env["WSL_UTF8"] = "1"
+                r = subprocess.run(
+                    ["wsl", "-d", distro, "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "apply-mounts"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=sub_env,
+                    timeout=45,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                out = (r.stdout or "") + "\n" + (r.stderr or "")
+                restart_needed = mode_changed or ("[MOUNTS RESTART_NEEDED]" in out)
+                for ln in out.splitlines():
+                    if ln.strip():
+                        self._js_log(ln)
+                if r.returncode != 0:
+                    raise RuntimeError(f"apply-mounts завершился с кодом {r.returncode}")
+
+                if restart_needed:
+                    self._js_log(f"==> Перезапускаю только '{distro}' для применения [automount] в /etc/wsl.conf...", "log-info")
+                    subprocess.run(["wsl", "--terminate", distro], creationflags=CREATE_NO_WINDOW, check=False)
+                    time.sleep(2.0)
+                    r2 = subprocess.run(
+                        [
+                            "wsl", "-d", distro, "-u", "root", "--", "bash", "-c",
+                            "systemctl start claude-mounts.service 2>/dev/null || /usr/local/bin/claude-gate.sh apply-mounts; "
+                            "systemctl start claude-netns.service; "
+                            "if [ \"$(cat /etc/claude-guard/transport.mode 2>/dev/null)\" = 'xray' ]; then systemctl restart xray-claude.service; fi; "
+                            "systemctl restart sing-box-claude.service claude-portfwd.service",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        env=sub_env,
+                        timeout=60,
+                        creationflags=CREATE_NO_WINDOW,
+                    )
+                    for ln in ((r2.stdout or "") + "\n" + (r2.stderr or "")).splitlines():
+                        if ln.strip():
+                            self._js_log(ln)
+
+                self._sys_info = check_wsl_info(distro, self._cfg.get("WSL_DIR", ""))
+                self._sys_info["wsl_checking"] = False
+                summary = (
+                    "Настройки папок применены, дистрибутив перезапущен (режим /mnt/c обновлён)."
+                    if restart_needed
+                    else "Доверенные папки смонтированы на лету (без перезапуска WSL)."
+                )
+                self._js_log(summary, "log-ok")
+                self._eval("_onTaskEnd", {"ok": True, "code": 0, "title": title, "kind": "mounts", "summary": summary, "trace": None})
+            except Exception as e:
+                self._js_log(f"Ошибка применения папок: {e}", "log-err")
+                self._eval("_onTaskEnd", {"ok": False, "code": 1, "title": title, "kind": "mounts", "summary": str(e), "trace": None})
+            finally:
+                self._busy = False
+                self._eval("_renderState", self._build_state_payload())
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ----- Обновление приложения -----------------------------------------------------
+    def check_updates(self, silent: bool = False) -> None:
+        """Скачивает актуальный архив с GitHub и сравнивает с локальными файлами. Результат — в window._onUpdateResult."""
+        with self._update_lock:
+            if self._busy:
+                if not silent:
+                    self._eval("_onUpdateResult", {
+                        "ok": False,
+                        "silent": False,
+                        "error": "Сейчас выполняется другая операция. Дождитесь её завершения и повторите проверку.",
+                    })
+                return
+            if self._update_checking:
+                # Если шла тихая фоновая проверка, а юзер нажал кнопку вручную — покажем ему результат по завершении!
+                if not silent:
+                    self._update_silent = False
+                return
             self._update_checking = True
+            self._update_silent = bool(silent)
+
+        def worker() -> None:
             res: dict
             try:
                 if not (ROOT_DIR / "src").is_dir():
                     raise RuntimeError("Рядом с программой нет папки src — автообновление недоступно. Скачайте ZIP заново и распакуйте целиком.")
-                if self._update_tmp:
-                    shutil.rmtree(self._update_tmp, ignore_errors=True)
+                with self._update_lock:
+                    old_tmp = self._update_tmp
+                    self._update_tmp = None
+                if old_tmp:
+                    shutil.rmtree(old_tmp, ignore_errors=True)
                 tmp = Path(tempfile.mkdtemp(prefix="wcg-update-"))
-                self._update_tmp = tmp
+                with self._update_lock:
+                    self._update_tmp = tmp
                 zpath = tmp / "main.zip"
                 req = urllib.request.Request(UPDATE_ZIP_URL, headers={"User-Agent": "wsl-claude-guard-updater/1.0"})
                 with urllib.request.urlopen(req, timeout=20) as resp, open(zpath, "wb") as out:
                     shutil.copyfileobj(resp, out)
                 info = analyze_update_zip(zpath, tmp / "staged", ROOT_DIR)
-                self._pending_update = {"dir": tmp / "staged", "files": info["files"]}
+                frozen = bool(getattr(sys, "frozen", False))
+                exe_stale = _exe_is_stale() if frozen else False
+                all_files = list(info["files"])
+                if exe_stale and not all_files:
+                    all_files = ["dist/wsl-claude-guard.exe (пересборка из обновлённых исходников)"]
+                with self._update_lock:
+                    self._pending_update = {
+                        "dir": tmp / "staged",
+                        "files": info["files"],
+                        "removed": info["removed"],
+                        "exe_stale": exe_stale,
+                    }
                 res = {
                     "ok": True,
-                    "available": bool(info["files"]),
-                    "files": info["files"],
+                    "available": bool(info["files"] or info["removed"] or exe_stale),
+                    "files": all_files,
+                    "removed": info["removed"],
+                    "exe_stale": exe_stale,
+                    "is_git_repo": (ROOT_DIR / ".git").exists(),
                     "needs_reprovision": info["needs_reprovision"],
-                    "frozen": bool(getattr(sys, "frozen", False)),
+                    "frozen": frozen,
                 }
             except urllib.error.URLError:
                 res = {"ok": False, "error": "Не удалось связаться с GitHub. Проверьте интернет (или включите VPN) и повторите."}
             except Exception as e:
                 res = {"ok": False, "error": str(e)}
             finally:
-                self._update_checking = False
-            res["silent"] = bool(silent)
+                with self._update_lock:
+                    was_silent = self._update_silent
+                    self._update_checking = False
+            res["silent"] = bool(was_silent)
             self._eval("_onUpdateResult", res)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _sync_scripts_into_distro(self, distro: str) -> bool:
-        """Копирует обновлённые claude-gate.sh / render-singbox.py внутрь уже установленного дистрибутива."""
-        def wsl_path(p: Path) -> str:
-            s = str(p.resolve())
-            return f"/mnt/{s[0].lower()}{s[2:].replace(chr(92), '/')}"
-
-        gate = wsl_path(SRC_DIR / "scripts" / "claude-gate.sh")
-        render = wsl_path(SRC_DIR / "scripts" / "render-singbox.py")
-        bash_cmd = (
-            f"cp '{gate}' /usr/local/bin/claude-gate.sh && "
-            f"cp '{render}' /usr/local/bin/render-singbox.py && "
-            "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py && "
-            "chmod +x /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py"
-        )
-        sub_env = dict(os.environ)
-        sub_env["WSL_UTF8"] = "1"
-        try:
+    def _sync_scripts_into_distro(self, distro: str, changed_files: list[str]) -> bool:
+        """Копирует обновлённые скрипты в WSL через stdin и при изменении render-singbox.py сразу применяет конфиги."""
+        ok1 = _push_file_to_wsl(distro, SRC_DIR / "scripts" / "claude-gate.sh", "/usr/local/bin/claude-gate.sh", chmod="755")
+        ok2 = _push_file_to_wsl(distro, SRC_DIR / "scripts" / "render-singbox.py", "/usr/local/bin/render-singbox.py", chmod="755")
+        if not (ok1 and ok2):
+            return False
+        if "src/scripts/render-singbox.py" in changed_files:
+            sub_env = dict(os.environ)
+            sub_env["WSL_UTF8"] = "1"
+            cmd = (
+                "python3 /usr/local/bin/render-singbox.py && "
+                "if [ \"$(cat /etc/claude-guard/transport.mode 2>/dev/null)\" = 'xray' ]; then "
+                "systemctl restart xray-claude.service 2>/dev/null || true; fi && "
+                "systemctl restart sing-box-claude.service 2>/dev/null || true"
+            )
             r = subprocess.run(
-                ["wsl", "-d", distro, "-u", "root", "--", "bash", "-c", bash_cmd],
+                ["wsl", "-d", distro, "-u", "root", "--", "bash", "-c", cmd],
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 env=sub_env,
-                timeout=40,
+                timeout=35,
                 creationflags=CREATE_NO_WINDOW,
             )
             return r.returncode == 0
-        except Exception:
-            return False
+        return True
 
     def apply_update(self) -> None:
         """Копирует скачанные файлы поверх проекта (.env не трогается), синхронизирует скрипты в WSL и пересобирает .exe."""
-        pend = self._pending_update
-        if self._busy:
-            self._js_log("Дождитесь завершения текущей операции…", "log-warn")
-            return
-        if not pend or not pend["files"]:
-            self._js_log("Нет загруженного обновления — сначала нажмите «Проверить обновления».", "log-warn")
-            return
+        with self._update_lock:
+            if self._busy or self._update_checking:
+                self._js_log("Дождитесь завершения текущей операции…", "log-warn")
+                return
+            pend = self._pending_update
+            if not pend or not (pend.get("files") or pend.get("removed") or pend.get("exe_stale")):
+                self._js_log("Нет загруженного обновления — сначала нажмите «Проверить обновления».", "log-warn")
+                return
+            # Атомарно забираем staged-обновление и помечаем занятость, чтобы check_updates не удалил tmp
+            self._busy = True
+            self._pending_update = None
+            tmp_dir = self._update_tmp
+            self._update_tmp = None
 
         def worker() -> None:
-            self._busy = True
             title = "Обновление приложения"
             self._eval("_onTaskStart", {"title": title, "kind": "update", "steps": []})
             self._js_log(f"--- {title} ---", "log-info")
             restart_app = False
             try:
-                for rel in pend["files"]:
+                files = pend.get("files") or []
+                removed = pend.get("removed") or []
+                for rel in files:
                     dst = ROOT_DIR / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(pend["dir"] / rel, dst)
                     self._js_log(f"  обновлён: {rel}")
 
+                for rel in removed:
+                    old_p = ROOT_DIR / rel
+                    if old_p.is_file():
+                        old_p.unlink(missing_ok=True)
+                        self._js_log(f"  удалён устаревший: {rel}")
+
+                if "src/scripts/provision.sh" in files:
+                    try:
+                        (ROOT_DIR / ".wcg-reprovision").write_text(_local_provision_sha256() + "\n", encoding="utf-8")
+                    except OSError:
+                        pass
+
                 self._cfg = load_env(ENV_FILE)
                 distro = self._cfg.get("WSL_DISTRO", "")
-                synced = False
-                if distro and distro in self._sys_info.get("distros", []):
-                    synced = self._sync_scripts_into_distro(distro)
+                if distro and distro in self._sys_info.get("distros", []) and (
+                    "src/scripts/claude-gate.sh" in files or "src/scripts/render-singbox.py" in files
+                ):
+                    synced = self._sync_scripts_into_distro(distro, files)
                     self._js_log(
-                        "  скрипты внутри Ubuntu синхронизированы" if synced else "  не удалось синхронизировать скрипты внутри Ubuntu (нажмите «Обновить»)",
+                        "  скрипты и конфиги VPN внутри Ubuntu обновлены" if synced else "  не удалось синхронизировать скрипты внутри Ubuntu (нажмите «Обновить среду Ubuntu»)",
                         "log-ok" if synced else "log-warn",
                     )
 
                 frozen = bool(getattr(sys, "frozen", False))
-                extra = " После перезапуска нажмите «Обновить», чтобы применить изменения внутри Ubuntu." if pend.get("files") and "src/scripts/provision.sh" in pend["files"] else ""
+                extra = " После перезапуска появится кнопка «Обновить среду Ubuntu» для применения новых пакетов внутри WSL." if "src/scripts/provision.sh" in files else ""
                 if frozen:
-                    summary = f"Обновлено файлов: {len(pend['files'])}. Приложение пересобирается и само перезапустится через ~30 секунд.{extra}"
+                    summary = f"Обновлено файлов: {len(files)}. Приложение пересобирается и само перезапустится через ~30 секунд.{extra}"
                     script = SRC_DIR / "update-rebuild.ps1"
                     if not script.exists():
                         raise RuntimeError("Не найден src\\update-rebuild.ps1 — запустите build.bat вручную.")
                     flags = CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
-                    clean_env = {k: v for k, v in os.environ.items() if k != "_MEIPASS2" and not k.startswith("_PYI_")}
                     subprocess.Popen(
                         [get_powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ParentPid", str(os.getpid())],
                         creationflags=flags,
                         close_fds=True,
                         cwd=str(ROOT_DIR),
-                        env=clean_env,
+                        env=_clean_pyinstaller_env(),
                     )
                     restart_app = True
                 else:
-                    summary = f"Обновлено файлов: {len(pend['files'])}. Перезапустите программу вручную.{extra}"
+                    summary = f"Обновлено файлов: {len(files)}. Перезапустите программу вручную.{extra}"
 
-                self._pending_update = None
-                if self._update_tmp:
-                    shutil.rmtree(self._update_tmp, ignore_errors=True)
-                    self._update_tmp = None
+                if tmp_dir:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
                 self._js_log(summary, "log-ok")
                 self._eval("_onTaskEnd", {"ok": True, "code": 0, "title": title, "kind": "update", "summary": summary, "trace": None})
                 self._eval("_onUpdateResult", {"ok": True, "available": False, "files": [], "silent": True})
@@ -902,8 +1400,10 @@ class GuardBackend:
                 self._busy = False
                 self._eval("_renderState", self._build_state_payload())
             if restart_app:
-                time.sleep(1.0)
+                time.sleep(0.8)
                 self.quit_app()
+                time.sleep(0.4)
+                os._exit(0)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1000,6 +1500,7 @@ class GuardBackend:
         kind: str = "generic",
         refresh_after: bool = False,
         notify_done: bool = False,
+        pre_sync: list[tuple[Path, str, str]] | None = None,
     ) -> None:
         if self._busy:
             self._js_log("Дождитесь завершения текущей операции…", "log-warn")
@@ -1016,6 +1517,11 @@ class GuardBackend:
             self._eval("_onTaskStart", {"title": title, "kind": kind, "steps": steps})
             self._js_log(f"--- {title} ---", "log-info")
             try:
+                if pre_sync:
+                    distro = self._cfg["WSL_DISTRO"]
+                    for local_p, remote_p, mode in pre_sync:
+                        if not _push_file_to_wsl(distro, local_p, remote_p, chmod=mode):
+                            raise RuntimeError(f"Не удалось передать {local_p.name} внутрь {distro}")
                 sub_env = dict(os.environ)
                 sub_env["WSL_UTF8"] = "1"
                 proc = subprocess.Popen(
@@ -1154,14 +1660,7 @@ class GuardBackend:
             return "В Opera EN-US открыт cleanip.io — проверьте чистоту IP, WebRTC и таймзону перед работой с Claude."
         return "Операция успешно завершена."
 
-    def _sync_env_cmd(self, extra_bash: str) -> list[str]:
-        win_env = str(ENV_FILE.resolve())
-        wsl_env = f"/mnt/{win_env[0].lower()}{win_env[2:].replace(chr(92), '/')}"
-        bash_cmd = (
-            f"cp '{wsl_env}' /etc/claude-guard/config.env && "
-            "sed -i 's/\\r$//' /etc/claude-guard/config.env && "
-            + extra_bash
-        )
+    def _wsl_bash_cmd(self, bash_cmd: str) -> list[str]:
         return ["wsl", "-d", self._cfg["WSL_DISTRO"], "-u", "root", "--", "bash", "-c", bash_cmd]
 
     def save_vpn(self, payload: dict, apply_now: bool) -> dict:
@@ -1180,20 +1679,12 @@ class GuardBackend:
         )
         st = self._build_state_payload()
         if apply_now and self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
-            win_gate = str((SRC_DIR / "scripts" / "claude-gate.sh").resolve())
-            wsl_gate = f"/mnt/{win_gate[0].lower()}{win_gate[2:].replace(chr(92), '/')}"
-            win_render = str((SRC_DIR / "scripts" / "render-singbox.py").resolve())
-            wsl_render = f"/mnt/{win_render[0].lower()}{win_render[2:].replace(chr(92), '/')}"
             xray_step = (
                 f"/usr/local/bin/claude-gate.sh install-xray '{new_xray}' && "
                 if new_xray != old_xray
                 else ""
             )
             extra = (
-                f"cp '{wsl_gate}' /usr/local/bin/claude-gate.sh && "
-                f"cp '{wsl_render}' /usr/local/bin/render-singbox.py && "
-                "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py && "
-                "chmod +x /usr/local/bin/claude-gate.sh /usr/local/bin/render-singbox.py && "
                 "python3 /usr/local/bin/render-singbox.py && "
                 + xray_step
                 + "if [ \"$(cat /etc/claude-guard/transport.mode 2>/dev/null)\" = 'xray' ]; then "
@@ -1201,7 +1692,19 @@ class GuardBackend:
                 "systemctl restart sing-box-claude.service && "
                 "/usr/local/bin/claude-gate.sh status"
             )
-            self._run_bg("Применение настроек VPN", self._sync_env_cmd(extra), kind="vpn", refresh_after=True, notify_done=True)
+            files = [
+                (ENV_FILE, "/etc/claude-guard/config.env", "600"),
+                (SRC_DIR / "scripts" / "claude-gate.sh", "/usr/local/bin/claude-gate.sh", "755"),
+                (SRC_DIR / "scripts" / "render-singbox.py", "/usr/local/bin/render-singbox.py", "755"),
+            ]
+            self._run_bg(
+                "Применение настроек VPN",
+                self._wsl_bash_cmd(extra),
+                kind="vpn",
+                refresh_after=True,
+                notify_done=True,
+                pre_sync=files,
+            )
         return st
 
     def get_xray_releases(self) -> list[dict[str, str]]:
@@ -1244,15 +1747,18 @@ class GuardBackend:
             ver = "v" + ver
         st = self.set_field("XRAY_VERSION", ver)
         if apply_now and self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
-            win_gate = str((SRC_DIR / "scripts" / "claude-gate.sh").resolve())
-            wsl_gate = f"/mnt/{win_gate[0].lower()}{win_gate[2:].replace(chr(92), '/')}"
-            extra = (
-                f"cp '{wsl_gate}' /usr/local/bin/claude-gate.sh && "
-                "sed -i 's/\\r$//' /usr/local/bin/claude-gate.sh && "
-                "chmod +x /usr/local/bin/claude-gate.sh && "
-                f"/usr/local/bin/claude-gate.sh install-xray '{ver}'"
+            files = [
+                (ENV_FILE, "/etc/claude-guard/config.env", "600"),
+                (SRC_DIR / "scripts" / "claude-gate.sh", "/usr/local/bin/claude-gate.sh", "755"),
+            ]
+            self._run_bg(
+                f"Установка Xray-core ({ver})",
+                self._wsl_bash_cmd(f"/usr/local/bin/claude-gate.sh install-xray '{ver}'"),
+                kind="xray",
+                refresh_after=True,
+                notify_done=True,
+                pre_sync=files,
             )
-            self._run_bg(f"Установка Xray-core ({ver})", self._sync_env_cmd(extra), kind="xray", refresh_after=True, notify_done=True)
         return st
 
     def save_dns(self, dns_val: str) -> dict:
@@ -1263,14 +1769,25 @@ class GuardBackend:
                 "systemctl restart sing-box-claude.service && "
                 "/usr/local/bin/claude-gate.sh status"
             )
-            self._run_bg(f"Применение DNS ({dns_val})", self._sync_env_cmd(extra), kind="dns", refresh_after=True)
+            self._run_bg(
+                f"Применение DNS ({dns_val})",
+                self._wsl_bash_cmd(extra),
+                kind="dns",
+                refresh_after=True,
+                pre_sync=[(ENV_FILE, "/etc/claude-guard/config.env", "600")],
+            )
         return st
 
     def save_ports(self, ports_val: str) -> dict:
         st = self.set_field("FORWARD_PORTS", ports_val)
         if self._cfg["WSL_DISTRO"] in self._sys_info["distros"]:
             extra = "systemctl restart claude-portfwd.service && systemctl status claude-portfwd.service --no-pager -n 5"
-            self._run_bg(f"Обновление проброса портов ({ports_val or 'выкл'})", self._sync_env_cmd(extra), kind="ports")
+            self._run_bg(
+                f"Обновление проброса портов ({ports_val or 'выкл'})",
+                self._wsl_bash_cmd(extra),
+                kind="ports",
+                pre_sync=[(ENV_FILE, "/etc/claude-guard/config.env", "600")],
+            )
         return st
 
     def download_ubuntu(self) -> None:
@@ -1372,6 +1889,12 @@ class GuardBackend:
             )
             return
         save_env(ENV_FILE, self._cfg)
+        hz, changed = sync_wslg_refresh_rate()
+        if changed:
+            self._js_log(
+                f"WSLg: в %USERPROFILE%\\.wslgconfig прописано {hz} Гц (подхватится после перезапуска WSL / ПК).",
+                "log-info",
+            )
         ps = get_powershell_exe()
         self._run_bg(
             f"Установка / обновление {self._cfg['WSL_DISTRO']}",
@@ -1521,12 +2044,15 @@ class GuardBackend:
             self._eval("_onTaskStart", {"title": "Очистка .claude и сброс machine-id", "kind": "reset", "steps": []})
             self._js_log("--- Очистка .claude и сброс machine-id ---", "log-info")
             try:
+                sub_env = dict(os.environ)
+                sub_env["WSL_UTF8"] = "1"
                 r = subprocess.run(
                     ["wsl", "-d", distro, "-u", "root", "--", "bash", "-c", bash_cmd],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
+                    env=sub_env,
                     creationflags=CREATE_NO_WINDOW,
                 )
                 for ln in (r.stdout + "\n" + r.stderr).splitlines():

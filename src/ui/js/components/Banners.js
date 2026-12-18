@@ -15,6 +15,9 @@ WCG.components.Banners = {
     const prereqErrors = computed(() => (st.prereqs || []).filter(x => x.status === 'err'));
     const showPrereqBanner = computed(() => !st.wsl_checking && !notReady.value && prereqErrors.value.length > 0);
     const prereqDesc = computed(() => prereqErrors.value.map(x => x.title).join(' · '));
+    const showProvisionBanner = computed(() =>
+      !st.wsl_checking && !notReady.value && !task.active && !!st.needs_provision_update
+    );
 
     function stepClass(i) {
       if (i < task.step) return 'done';
@@ -32,7 +35,7 @@ WCG.components.Banners = {
       return '○';
     }
 
-    return { store, actions, task, res, prereqErrors, showPrereqBanner, prereqDesc, stepClass, subClass, subMark };
+    return { store, actions, task, res, prereqErrors, showPrereqBanner, showProvisionBanner, prereqDesc, stepClass, subClass, subMark };
   },
   template: `
     <!-- Live Startup / Task Progress Banner -->
@@ -77,6 +80,22 @@ WCG.components.Banners = {
         <div class="banner-actions">
           <button class="sm" @click="actions.openModal('prereqs')">Диагностика</button>
           <button class="accent sm" @click="actions.runFixPrereqs()">Исправить (Админ)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Auto Provision Update Banner (показывается, когда provision.sh изменился и Ubuntu нужно обновить) -->
+    <div v-if="showProvisionBanner" id="provision-banner" class="banner warn show">
+      <div class="banner-row">
+        <div class="banner-icon">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="#fce100" stroke-width="1.7" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
+        </div>
+        <div class="banner-body">
+          <div class="banner-title">Доступно обновление среды Ubuntu</div>
+          <div class="banner-desc">В новой версии обновились системные пакеты или настройки WSL — нажмите кнопку справа, чтобы применить их внутрь дистрибутива (данные и .env сохранятся).</div>
+        </div>
+        <div class="banner-actions">
+          <button class="accent sm" :disabled="store.state.busy" @click="actions.runInstall()">Обновить среду Ubuntu</button>
         </div>
       </div>
     </div>

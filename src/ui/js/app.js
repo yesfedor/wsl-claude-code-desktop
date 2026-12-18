@@ -32,6 +32,8 @@
       SettingsExpander: components.SettingsExpander,
       LogPanel: components.LogPanel,
       VpnModal: components.VpnModal,
+      MountsModal: components.MountsModal,
+      HelpModal: components.HelpModal,
       SystemModals: components.SystemModals,
     },
     setup() {
@@ -49,6 +51,8 @@
 
       <div id="backdrop" class="backdrop" :class="{ open: !!store.modal.name }" @click.self="actions.closeModal()">
         <VpnModal />
+        <MountsModal />
+        <HelpModal />
         <SystemModals />
       </div>
     `,

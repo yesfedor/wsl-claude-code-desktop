@@ -12,10 +12,13 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# Сбрасываем переменные PyInstaller, унаследованные от старого --onefile .exe,
+# Сбрасываем переменные и PATH-хвосты PyInstaller, унаследованные от старого --onefile .exe,
 # иначе новый .exe попытается грузить python312.dll из уже удалённой папки Temp\_MEI...
-foreach ($v in @("_MEIPASS2", "_PYI_ARCHIVE_FILE", "_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC")) {
+foreach ($v in @("_MEIPASS2", "_PYI_ARCHIVE_FILE", "_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC", "PYTHONHOME", "PYTHONPATH")) {
     Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+}
+if ($env:PATH) {
+    $env:PATH = (($env:PATH -split ";") | Where-Object { $_ -and ($_ -notmatch "\\_MEI[0-9A-Za-z]+") }) -join ";"
 }
 
 $SrcDir  = $PSScriptRoot
@@ -86,8 +89,9 @@ $script:buildProc = $null
 $script:startAt = Get-Date
 $script:animX = -110
 $script:buildErr = ""
+$script:outLog = Join-Path $env:TEMP "wcg-update-build.out.log"
 $script:errLog = Join-Path $env:TEMP "wcg-update-build.err.log"
-Remove-Item -Force -ErrorAction SilentlyContinue $script:errLog
+Remove-Item -Force -ErrorAction SilentlyContinue $script:outLog, $script:errLog
 
 $pwshCmd = Get-Command pwsh -ErrorAction SilentlyContinue
 $pwshExe = if ($pwshCmd) { $pwshCmd.Source } else { "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" }
@@ -118,6 +122,7 @@ $timer.Add_Tick({
                     -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$BuildPs`" -NoPrompt" `
                     -WorkingDirectory $RootDir `
                     -WindowStyle Hidden `
+                    -RedirectStandardOutput $script:outLog `
                     -RedirectStandardError $script:errLog `
                     -PassThru
             } catch {
@@ -141,9 +146,16 @@ $timer.Add_Tick({
                 } catch { }
                 $script:launchAt = Get-Date
             } else {
+                $parts = @()
                 if (Test-Path $script:errLog) {
-                    $script:buildErr = (Get-Content $script:errLog -Tail 15 -ErrorAction SilentlyContinue) -join "`n"
+                    $eTxt = ((Get-Content $script:errLog -Tail 12 -ErrorAction SilentlyContinue) -join "`n").Trim()
+                    if ($eTxt) { $parts += $eTxt }
                 }
+                if (Test-Path $script:outLog) {
+                    $oTxt = ((Get-Content $script:outLog -Tail 12 -ErrorAction SilentlyContinue) -join "`n").Trim()
+                    if ($oTxt) { $parts += $oTxt }
+                }
+                $script:buildErr = ($parts -join "`n---`n").Trim()
                 if (-not $script:buildErr) { $script:buildErr = "Код завершения сборки: $rc" }
                 $script:phase = "failed"
             }
