@@ -253,6 +253,7 @@
     async runDesktop() { await api().run_desktop(); },
     async runOpera() { await api().run_opera(''); },
     async runCleanIp() { await api().run_cleanip(); },
+    async runFiles() { await api().run_files(); },
     async runBash() { await api().run_bash(); },
     async runStartVpn() { await api().run_start_vpn(); },
     async runStatus() { await api().run_status(); },

@@ -72,15 +72,17 @@ get_service_state() {
 }
 
 print_vpn_diagnostics() {
-  local err=""
+  local err="" j=""
   if [ -s "$ERR_RUNTIME_FILE" ]; then
     err="$(head -n 1 "$ERR_RUNTIME_FILE" | tr -d '\r')"
   fi
   if [ -z "$err" ]; then
-    err="$(journalctl -u sing-box-claude.service -n 30 --no-pager -o cat 2>/dev/null | grep -E '\[GATE FAIL\]|FATAL|ERROR' | tail -n 1 || true)"
+    j="$(journalctl -u sing-box-claude.service -n 30 --no-pager -o cat 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true)"
+    err="$(printf '%s\n' "$j" | grep '\[GATE FAIL\]' | tail -n 1 || true)"
+    [ -z "$err" ] && err="$(printf '%s\n' "$j" | grep -v 'did not closed properly' | grep -E 'FATAL|ERROR' | tail -n 1 || true)"
   fi
   if [ -z "$err" ]; then
-    err="$(journalctl -u xray-claude.service -n 20 --no-pager -o cat 2>/dev/null | grep -iE 'failed|error|fatal' | tail -n 1 || true)"
+    err="$(journalctl -u xray-claude.service -n 20 --no-pager -o cat 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -iE 'failed|error|fatal' | tail -n 1 || true)"
   fi
   if [ -n "$err" ]; then
     err="${err#\[GATE FAIL\] }"
@@ -440,6 +442,28 @@ cmd_opera() {
   cmd_brave "$@"
 }
 
+cmd_files() {
+  ensure_vpn_started
+  cmd_verify_netns
+  local fm=""
+  if [ -x /usr/bin/pcmanfm ]; then
+    fm="/usr/bin/pcmanfm"
+  elif [ -x /usr/local/bin/nautilus ]; then
+    fm="/usr/local/bin/nautilus"
+  else
+    echo "[GATE FAIL] Файловый менеджер (pcmanfm) ещё не установлен — нажмите «Обновить среду Ubuntu»." >&2
+    return 1
+  fi
+  local user_home target_dir
+  user_home="$(getent passwd "$WSL_USER" | cut -d: -f6)"
+  target_dir="${1:-$user_home}"
+  echo "==> Запускаю Проводник (pcmanfm) внутри $NS (${target_dir})..."
+  if command -v dbus-run-session >/dev/null 2>&1; then
+    exec_in_netns dbus-run-session -- "$fm" "$target_dir"
+  fi
+  exec_in_netns "$fm" "$target_dir"
+}
+
 cmd_shell() {
   ensure_vpn_started
   cmd_verify_netns
@@ -733,6 +757,7 @@ case "${1:-}" in
   desktop)         cmd_desktop ;;
   brave)           shift; cmd_brave "$@" ;;
   opera)           shift; cmd_opera "$@" ;;
+  files)           shift; cmd_files "$@" ;;
   shell)           cmd_shell ;;
   run)             shift; cmd_run "$@" ;;
   status)          cmd_status ;;

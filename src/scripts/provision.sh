@@ -83,24 +83,31 @@ apt-get update -qq
 apt-get install -y -qq \
   curl wget git zsh jq unzip socat ca-certificates gnupg iproute2 locales \
   python3 dbus-x11 gnome-keyring libsecret-1-0 xdg-utils desktop-file-utils xclip wl-clipboard adwaita-icon-theme fonts-noto fonts-noto-color-emoji
-apt-get install -y -qq --no-install-recommends pcmanfm || true
+apt-get install -y -qq --no-install-recommends pcmanfm mousepad || true
 if [ -x /usr/bin/pcmanfm ] && [ ! -e /usr/bin/nautilus ]; then
   ln -sfn /usr/bin/pcmanfm /usr/local/bin/nautilus
 fi
 
-# Назначаем pcmanfm файловым менеджером по умолчанию (чтобы xdg-open . не открывал Opera!)
+# Назначаем pcmanfm файловым менеджером и mousepad текстовым редактором по умолчанию
+# (чтобы xdg-open . не открывал браузер, а двойной клик по .txt не падал на alacritty+vim)
 USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
+MOUSEPAD_DESKTOP="org.xfce.mousepad.desktop"
+[ -f /usr/share/applications/org.xfce.mousepad.desktop ] || MOUSEPAD_DESKTOP="mousepad.desktop"
 mkdir -p /etc/xdg "${USER_HOME}/.config" "${USER_HOME}/.config/gtk-3.0" "${USER_HOME}/.config/gtk-4.0"
-cat > /etc/xdg/mimeapps.list << 'EOF'
+cat > /etc/xdg/mimeapps.list << EOF
 [Default Applications]
 inode/directory=pcmanfm.desktop
+text/plain=${MOUSEPAD_DESKTOP}
+text/markdown=${MOUSEPAD_DESKTOP}
+application/json=${MOUSEPAD_DESKTOP}
+application/x-shellscript=${MOUSEPAD_DESKTOP}
 EOF
 cp /etc/xdg/mimeapps.list "${USER_HOME}/.config/mimeapps.list"
 
-# Тёмная тема GTK + нормальный курсор (чтобы Opera, Claude и pcmanfm выглядели аккуратно в тёмной Win11)
+# Тёмная тема GTK + нормальный курсор (чтобы Brave, Claude, pcmanfm и mousepad выглядели аккуратно в тёмной Win11)
 cat > "${USER_HOME}/.config/gtk-3.0/settings.ini" << 'EOF'
 [Settings]
 gtk-application-prefer-dark-theme=1

@@ -53,6 +53,12 @@ WCG.components.Toolbar = {
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6.5 8 3 11.5M8 11.5h5"/></svg>
             Терминал
           </button>
+          <button id="btn-files" :disabled="!vpnReady"
+                  :title="vpnReady ? 'Открыть Проводник (pcmanfm / nautilus) внутри изолированного claude-vpn' : blockedTip"
+                  @click="actions.runFiles()">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.4 1.5h4.6A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>
+            Проводник
+          </button>
         </div>
 
         <div class="cmd-sep"></div>

@@ -758,19 +758,30 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
     needs_provision_update = (distro_name in distros) and reprov_marker.exists()
     if distro_name in running:
         try:
-            probe_cmd = (
-                "st=$(systemctl is-active sing-box-claude.service 2>/dev/null || true); "
-                "printf '%s\\n' \"$st\" | head -n 1; "
-                "echo '---SHA---'; cat /etc/claude-guard/provision.sha256 2>/dev/null || true; "
-                "echo '---ERR---'; "
-                "if [ -s /etc/claude-guard/last-error ]; then head -n 1 /etc/claude-guard/last-error; "
-                "elif [ \"$(printf '%s' \"$st\" | head -n 1)\" != 'active' ]; then "
-                "journalctl -u sing-box-claude.service -n 25 --no-pager -o cat 2>/dev/null | grep -E '\\[GATE FAIL\\]|FATAL|ERROR' | tail -n 1 || true; fi; "
-                "echo '---TRACE---'; cat /run/claude-guard.trace 2>/dev/null || true; "
-                "echo '---GEO---'; cat /run/claude-guard.geo 2>/dev/null || true"
+            probe_script = (
+                "st=$(systemctl is-active sing-box-claude.service 2>/dev/null | head -n 1 || true)\n"
+                "printf '%s\\n' \"${st:-inactive}\"\n"
+                "echo '---SHA---'\n"
+                "cat /etc/claude-guard/provision.sha256 2>/dev/null || true\n"
+                "echo '---ERR---'\n"
+                "if [ \"$st\" != 'active' ]; then\n"
+                "  if [ -s /etc/claude-guard/last-error ]; then\n"
+                "    head -n 1 /etc/claude-guard/last-error\n"
+                "  else\n"
+                "    j=$(journalctl -u sing-box-claude.service -n 30 --no-pager -o cat 2>/dev/null | sed 's/\\x1b\\[[0-9;]*m//g' || true)\n"
+                "    line=$(printf '%s\\n' \"$j\" | grep '\\[GATE FAIL\\]' | tail -n 1 || true)\n"
+                "    [ -z \"$line\" ] && line=$(printf '%s\\n' \"$j\" | grep -v 'did not closed properly' | grep -E 'FATAL|ERROR' | tail -n 1 || true)\n"
+                "    printf '%s\\n' \"$line\"\n"
+                "  fi\n"
+                "fi\n"
+                "echo '---TRACE---'\n"
+                "cat /run/claude-guard.trace 2>/dev/null || true\n"
+                "echo '---GEO---'\n"
+                "cat /run/claude-guard.geo 2>/dev/null || true\n"
             )
             r = subprocess.run(
-                ["wsl", "-d", distro_name, "-u", "root", "--", "bash", "-c", probe_cmd],
+                ["wsl", "-d", distro_name, "-u", "root", "--", "bash", "-s"],
+                input=probe_script.encode("utf-8"),
                 capture_output=True,
                 timeout=6,
                 creationflags=CREATE_NO_WINDOW,
@@ -784,7 +795,7 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
             remote_sha = e_parts[0].strip()
             rest = e_parts[1] if len(e_parts) > 1 else ""
             t_parts = rest.split("---TRACE---", 1)
-            raw_err = t_parts[0].strip()
+            raw_err = ANSI_RE.sub("", t_parts[0]).strip()
             rest = t_parts[1] if len(t_parts) > 1 else ""
             g_parts = rest.split("---GEO---", 1)
             raw_trace = g_parts[0].strip()
@@ -869,6 +880,10 @@ GUI_NOISE_PATTERNS = (
     "context_group.cc",
     "socket_manager.cc",
     "failed to resolve address for stun",
+    "x-terminal-emulator has very limited support",
+    "templates' doesn't exist",
+    "modules directory is not accessible",
+    "theme parsing error",
     "org.freedesktop.upower",
     "org.freedesktop.secrets",
     "org.gnome.keyring",
@@ -1714,6 +1729,8 @@ class GuardBackend:
             return "Окно Brave EN-US запущено внутри изолированного claude-vpn."
         if kind == "cleanip":
             return "В Brave EN-US открыт cleanip.io — проверьте чистоту IP, WebRTC, отпечаток и таймзону перед работой с Claude."
+        if kind == "files":
+            return "Проводник (pcmanfm) запущен внутри изолированного claude-vpn."
         return "Операция успешно завершена."
 
     def _wsl_bash_cmd(self, bash_cmd: str) -> list[str]:
@@ -1965,8 +1982,10 @@ class GuardBackend:
             notify_done=True,
         )
 
-    def _launch_gui_app(self, title: str, cmd: list[str], kind: str) -> None:
-        """Запускает WSLg GUI-приложение (Claude Desktop / Opera / CleanIP) БЕЗ блокировки кнопок Guard.
+    def _launch_gui_app(
+        self, title: str, cmd: list[str], kind: str, pre_sync: list[tuple[Path, str, str]] | None = None
+    ) -> None:
+        """Запускает WSLg GUI-приложение (Claude Desktop / Brave / CleanIP / Проводник) БЕЗ блокировки кнопок Guard.
         Держит процесс wsl.exe живым, пока открыто окно приложения, иначе WSLg закрывает дочернее окно."""
         def worker() -> None:
             self._js_log(f"--- {title} ---", "log-info")
@@ -1974,6 +1993,10 @@ class GuardBackend:
             found_trace: dict | None = None
             last_err = ""
             try:
+                if pre_sync:
+                    distro = self._cfg["WSL_DISTRO"]
+                    for local_p, remote_p, mode in pre_sync:
+                        _push_file_to_wsl(distro, local_p, remote_p, chmod=mode)
                 sub_env = dict(os.environ)
                 sub_env["WSL_UTF8"] = "1"
                 proc = subprocess.Popen(
@@ -2061,6 +2084,17 @@ class GuardBackend:
 
     def run_cleanip(self) -> None:
         self.run_opera("https://cleanip.io/ru-RU")
+
+    def run_files(self) -> None:
+        self._cfg = load_env(ENV_FILE)
+        distro = self._cfg["WSL_DISTRO"]
+        cmd = ["wsl", "-d", distro, "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "files"]
+        self._launch_gui_app(
+            "Запуск Проводника (pcmanfm) внутри claude-vpn",
+            cmd,
+            kind="files",
+            pre_sync=[(SRC_DIR / "scripts" / "claude-gate.sh", "/usr/local/bin/claude-gate.sh", "755")],
+        )
 
     def run_bash(self) -> None:
         self._cfg = load_env(ENV_FILE)
