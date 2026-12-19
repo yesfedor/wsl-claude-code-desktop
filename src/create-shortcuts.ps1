@@ -63,10 +63,10 @@ foreach ($dir in $targets) {
         "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$SrcDir\start-claude.ps1`"" `
         $RootDir "Claude Desktop (isolated WSL $Distro)" 7 $DefaultIcon
 
-    # 2. Opera EN-US внутри claude-vpn
-    New-Lnk $dir "opera.lnk" $WslExe `
-        "-d $Distro -u root -- /usr/local/bin/claude-gate.sh opera" `
-        $RootDir "Opera Worldwide EN-US (isolated WSL $Distro)" 7 $DefaultIcon
+    # 2. Brave EN-US внутри claude-vpn (с антифингерпринтингом Shields)
+    New-Lnk $dir "brave.lnk" $WslExe `
+        "-d $Distro -u root -- /usr/local/bin/claude-gate.sh brave" `
+        $RootDir "Brave EN-US (isolated WSL $Distro)" 7 $DefaultIcon
 
     # 3. WSL Claude Guard GUI (собранный dist\wsl-claude-guard.exe или src\run-dev.bat)
     $BuiltExe = Join-Path $RootDir "dist\wsl-claude-guard.exe"

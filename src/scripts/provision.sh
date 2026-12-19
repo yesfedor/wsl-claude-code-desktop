@@ -231,34 +231,57 @@ if ! command -v sing-box >/dev/null 2>&1; then
   rm -f /tmp/sing-box.deb
 fi
 
-# --- 4. Opera Worldwide (EN-US + защита WebRTC + блокировка геолокации) -------
+# --- 4. Brave Browser (EN-US + нативный антифингерпринтинг Shields + GPU) -----
 echo "[STEP 2.3]"
-if ! command -v opera >/dev/null 2>&1; then
-  echo "==> Устанавливаю Opera (worldwide / deb.opera.com)..."
-  curl -fsSL https://deb.opera.com/archive.key | gpg --dearmor --yes -o /usr/share/keyrings/opera-browser.gpg
-  echo "deb [signed-by=/usr/share/keyrings/opera-browser.gpg] https://deb.opera.com/opera-stable/ stable non-free" \
-    > /etc/apt/sources.list.d/opera-stable.list
-  echo "opera-stable opera-stable/add-deb-source boolean true" | debconf-set-selections
+if ! command -v brave-browser >/dev/null 2>&1; then
+  echo "==> Устанавливаю Brave Browser (официальный репозиторий brave.com)..."
+  curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg \
+    https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+  curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources \
+    https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
   apt-get update -qq
-  apt-get install -y -qq opera-stable
+  apt-get install -y -qq brave-browser
 fi
 
-# Политики Opera: защита от утечки WebRTC IP, блокировка браузерной геолокации, язык en-US
-mkdir -p /etc/opera/policies/managed /etc/opt/chrome/policies/managed
-cat > /etc/opera/policies/managed/claude-guard.json << 'EOF'
+# Если на старой установке стояла Opera — аккуратно убираем, чтобы не занимала ~350 МБ на диске
+if dpkg -s opera-stable >/dev/null 2>&1; then
+  echo "==> Удаляю устаревшую opera-stable (перешли на Brave)..."
+  apt-get purge -y -qq opera-stable >/dev/null 2>&1 || true
+  rm -f /etc/apt/sources.list.d/opera-stable.list /usr/share/keyrings/opera-browser.gpg
+fi
+
+# Политики Brave (в отличие от Opera, Brave реально применяет policies/managed!):
+# защита WebRTC, en-US, отключение крипто/Rewards/VPN/Leo/News/Tor/телеметрии + GeoMask (подмена HTML5 Geo и TZ)
+mkdir -p /etc/brave/policies/managed /etc/opt/brave/policies/managed
+cat > /etc/brave/policies/managed/claude-guard.json << 'EOF'
 {
   "WebRtcIPHandling": "disable_non_proxied_udp",
-  "DefaultGeolocationSetting": 2,
   "ApplicationLocaleValue": "en-US",
-  "SpellCheckServiceEnabled": false
+  "SpellCheckServiceEnabled": false,
+  "MetricsReportingEnabled": false,
+  "BraveRewardsDisabled": true,
+  "BraveWalletDisabled": true,
+  "BraveVPNDisabled": true,
+  "BraveAIChatEnabled": false,
+  "BraveNewsDisabled": true,
+  "TorDisabled": true,
+  "DefaultBrowserSettingEnabled": false,
+  "BackgroundModeEnabled": false,
+  "ExtensionSettings": {
+    "ahhmjnbgkhhcmonaidinnejcjocghgcl": {
+      "installation_mode": "normal_installed",
+      "update_url": "https://clients2.google.com/service/update2/crx"
+    }
+  }
 }
 EOF
+cp -f /etc/brave/policies/managed/claude-guard.json /etc/opt/brave/policies/managed/claude-guard.json
+chmod 644 /etc/brave/policies/managed/claude-guard.json /etc/opt/brave/policies/managed/claude-guard.json
 
-# Обёртка для запуска Opera строго на en-US с выбором бэкенда WSLg (wayland по умолчанию или x11) и без smooth-scroll «киселя»
-# Также отключаем системную серую рамку Weston (custom_chrome_frame=true), чтобы вкладки и кнопки были внутри окна Opera
+# Отключаем системную серую рамку Weston (custom_chrome_frame=true), чтобы окно выглядело нативно в Win11
 USER_HOME="$(getent passwd "$WSL_USER" | cut -d: -f6)"
-mkdir -p "${USER_HOME}/.config/opera/Default"
-python3 - "${USER_HOME}/.config/opera/Default/Preferences" << 'PYEOF' || true
+mkdir -p "${USER_HOME}/.config/BraveSoftware/Brave-Browser/Default"
+python3 - "${USER_HOME}/.config/BraveSoftware/Brave-Browser/Default/Preferences" << 'PYEOF' || true
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 data = {}
@@ -272,9 +295,10 @@ if "custom_chrome_frame" not in b:
     b["custom_chrome_frame"] = True
 p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 PYEOF
-chown -R "${WSL_USER}:${WSL_USER}" "${USER_HOME}/.config/opera"
+chown -R "${WSL_USER}:${WSL_USER}" "${USER_HOME}/.config/BraveSoftware"
 
-cat > /usr/local/bin/opera-en << 'EOF'
+# Обёртка для запуска Brave строго на en-US с выбором бэкенда WSLg (x11/wayland), без smooth-scroll «киселя» и с реальным GPU
+cat > /usr/local/bin/brave-en << 'EOF'
 #!/usr/bin/env bash
 unset DBUS_SESSION_BUS_ADDRESS
 BACKEND="${GUI_BACKEND:-}"
@@ -282,21 +306,23 @@ if [ -z "$BACKEND" ] && [ -r /etc/claude-guard/config.env ]; then
   BACKEND="$(awk -F= '$1=="GUI_BACKEND"{gsub(/["'\'' \r]/,"",$2); print $2}' /etc/claude-guard/config.env | tail -n 1)"
 fi
 BACKEND="${BACKEND:-x11}"
+COMMON_FLAGS=(--disable-smooth-scrolling --lang=en-US --password-store=basic --no-first-run --no-default-browser-check --log-level=3)
 if [ "${BACKEND,,}" = "wayland" ]; then
-  OPERA_FLAGS=(--ozone-platform=wayland --enable-features=WaylandWindowDecorations --disable-smooth-scrolling --lang=en-US --password-store=basic --log-level=3)
+  BRAVE_FLAGS=(--ozone-platform=wayland --enable-features=WaylandWindowDecorations "${COMMON_FLAGS[@]}")
 else
-  OPERA_FLAGS=(--ozone-platform=x11 --disable-smooth-scrolling --lang=en-US --password-store=basic --log-level=3)
+  BRAVE_FLAGS=(--ozone-platform=x11 "${COMMON_FLAGS[@]}")
 fi
 if command -v dbus-run-session >/dev/null 2>&1; then
-  exec dbus-run-session -- /usr/bin/opera "${OPERA_FLAGS[@]}" "$@"
+  exec dbus-run-session -- /usr/bin/brave-browser "${BRAVE_FLAGS[@]}" "$@"
 fi
-exec /usr/bin/opera "${OPERA_FLAGS[@]}" "$@"
+exec /usr/bin/brave-browser "${BRAVE_FLAGS[@]}" "$@"
 EOF
-chmod +x /usr/local/bin/opera-en
+chmod +x /usr/local/bin/brave-en
+ln -sfn /usr/local/bin/brave-en /usr/local/bin/opera-en
 
-# Делаем opera-en системным браузером по умолчанию (для OAuth-логина Claude Desktop)
-update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/opera-en 200
-update-alternatives --set x-www-browser /usr/local/bin/opera-en 2>/dev/null || true
+# Делаем brave-en системным браузером по умолчанию (для OAuth-логина Claude Desktop)
+update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/brave-en 250
+update-alternatives --set x-www-browser /usr/local/bin/brave-en 2>/dev/null || true
 
 # --- 5. Официальный Claude Desktop (.deb от Anthropic) ------------------------
 echo "[STEP 2.4]"

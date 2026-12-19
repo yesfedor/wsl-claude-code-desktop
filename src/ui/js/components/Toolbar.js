@@ -10,28 +10,46 @@ WCG.components.Toolbar = {
       return st.wsl_checking || (st.distros || []).includes(distro);
     });
 
-    const launchDisabled = computed(() => !!st.busy || !!st.wsl_checking);
+    const busyOrChecking = computed(() => !!st.busy || !!st.wsl_checking);
+    const vpnReady = computed(() => !busyOrChecking.value && st.vpn_service === 'active');
+    const vpnHasError = computed(() =>
+      !st.wsl_checking && st.vpn_service !== 'active' &&
+      Boolean(st.vpn_error || st.vpn_service === 'failed' || st.vpn_service === 'activating')
+    );
+
+    const blockedTip = computed(() => {
+      if (st.wsl_checking) return 'Проверяем состояние VPN…';
+      if (st.busy) return 'Дождитесь завершения текущей операции…';
+      if (st.vpn_error) return `Запуск заблокирован (killswitch): ${st.vpn_error}`;
+      return 'Сначала подключите VPN — нажмите «Включить VPN»';
+    });
 
     function pick(fn) {
       actions.closeMoreMenu();
       fn();
     }
 
-    return { store, st, actions, visible, launchDisabled, pick };
+    return { store, st, actions, visible, busyOrChecking, vpnReady, vpnHasError, blockedTip, pick };
   },
   template: `
     <template v-if="visible">
       <div id="main-cmdbar" class="cmdbar">
         <div class="cmd-group">
-          <button id="btn-desktop" class="accent" :disabled="launchDisabled" @click="actions.runDesktop()">
+          <button id="btn-desktop" :class="{ accent: vpnReady }" :disabled="!vpnReady"
+                  :title="vpnReady ? 'Запустить Claude Desktop внутри изолированного claude-vpn' : blockedTip"
+                  @click="actions.runDesktop()">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round"/></svg>
             Claude Desktop
           </button>
-          <button id="btn-opera" :disabled="launchDisabled" @click="actions.runOpera()">
+          <button id="btn-opera" :disabled="!vpnReady"
+                  :title="vpnReady ? 'Открыть Brave EN-US (Shields + GeoMask) внутри claude-vpn' : blockedTip"
+                  @click="actions.runOpera()">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.8"/><ellipse cx="8" cy="8" rx="2.4" ry="5.5"/></svg>
-            Opera
+            Brave
           </button>
-          <button id="btn-bash" :disabled="launchDisabled" @click="actions.runBash()">
+          <button id="btn-bash" :disabled="!vpnReady"
+                  :title="vpnReady ? 'Открыть Zsh/Bash терминал внутри изолированного claude-vpn' : blockedTip"
+                  @click="actions.runBash()">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6.5 8 3 11.5M8 11.5h5"/></svg>
             Терминал
           </button>
@@ -40,15 +58,19 @@ WCG.components.Toolbar = {
         <div class="cmd-sep"></div>
 
         <div class="cmd-group">
-          <button id="btn-cleanip" :disabled="launchDisabled"
-                  title="Рекомендуется проверить перед запуском Claude: откроет cleanip.io в изолированной Opera для проверки IP, WebRTC, DNS и часового пояса"
+          <button id="btn-cleanip" :disabled="!vpnReady"
+                  :title="vpnReady ? 'Открыть cleanip.io в Brave для проверки IP, WebRTC, DNS и часового пояса' : blockedTip"
                   @click="actions.runCleanIp()">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 3 4v4c0 3.2 2.2 5.4 5 6 2.8-.6 5-2.8 5-6V4L8 2Z"/><path d="M5.7 8.1 7.2 9.6 10.4 6.4"/></svg>
             CleanIP
           </button>
-          <button id="btn-status" class="subtle" :disabled="launchDisabled" @click="actions.runStatus()">
+          <button v-if="vpnReady" id="btn-status" class="subtle" :disabled="busyOrChecking" @click="actions.runStatus()">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 8h2.2l1.6-4 2.4 8 1.6-4h3.2"/></svg>
             Статус VPN
+          </button>
+          <button v-else id="btn-start-vpn" class="accent" :disabled="busyOrChecking" @click="actions.runStartVpn()">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5 12.5 8 5 12.5V3.5Z"/></svg>
+            {{ vpnHasError ? 'Переподключить VPN' : 'Включить VPN' }}
           </button>
           <button class="subtle" @click="actions.openModal('vpn')">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.5" cy="8" r="2.7"/><path d="M8.2 8h5.3M11.5 8v2.2"/></svg>
@@ -86,6 +108,10 @@ WCG.components.Toolbar = {
 
         <div class="flyout-sep"></div>
         <div class="flyout-cat">Обслуживание</div>
+        <button :disabled="busyOrChecking" @click="pick(() => actions.runStatus())">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 8h2.2l1.6-4 2.4 8 1.6-4h3.2"/></svg>
+          Диагностика и лог VPN
+        </button>
         <button id="btn-install" :disabled="st.busy" @click="pick(() => actions.runInstall())">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
           Обновить среду Ubuntu

@@ -53,7 +53,44 @@ FS_ACCESS_MODE="${FS_ACCESS_MODE:-trusted}"
 TRUSTED_MOUNTS="${TRUSTED_MOUNTS:-}"
 TZ_RUNTIME_FILE="/run/claude-guard.tz"
 GEO_RUNTIME_FILE="/run/claude-guard.geo"
+TRACE_RUNTIME_FILE="/run/claude-guard.trace"
+ERR_RUNTIME_FILE="/etc/claude-guard/last-error"
 ACTIVE_MOUNTS_FILE="/var/lib/claude-guard/active-mounts"
+
+record_gate_fail() {
+  local msg="$1"
+  mkdir -p /etc/claude-guard
+  printf '%s\n' "$msg" > "$ERR_RUNTIME_FILE" 2>/dev/null || true
+  echo "[GATE FAIL] $msg" >&2
+}
+
+get_service_state() {
+  local st
+  st="$(systemctl is-active "$1" 2>/dev/null || true)"
+  st="$(printf '%s' "$st" | head -n 1 | tr -d '\r')"
+  echo "${st:-inactive}"
+}
+
+print_vpn_diagnostics() {
+  local err=""
+  if [ -s "$ERR_RUNTIME_FILE" ]; then
+    err="$(head -n 1 "$ERR_RUNTIME_FILE" | tr -d '\r')"
+  fi
+  if [ -z "$err" ]; then
+    err="$(journalctl -u sing-box-claude.service -n 30 --no-pager -o cat 2>/dev/null | grep -E '\[GATE FAIL\]|FATAL|ERROR' | tail -n 1 || true)"
+  fi
+  if [ -z "$err" ]; then
+    err="$(journalctl -u xray-claude.service -n 20 --no-pager -o cat 2>/dev/null | grep -iE 'failed|error|fatal' | tail -n 1 || true)"
+  fi
+  if [ -n "$err" ]; then
+    err="${err#\[GATE FAIL\] }"
+    echo "  Причина: $err"
+    echo "[GATE FAIL] $err" >&2
+  else
+    echo "  Причина не зафиксирована в журнале — проверьте VPN-ссылку и доступность сервера."
+    echo "[GATE FAIL] VPN-сервис не запустился (проверьте VPN_URI и доступность сервера)" >&2
+  fi
+}
 
 sync_geo_and_timezone() {
   local raw="" got_country="" got_region="" got_city="" detected_tz=""
@@ -79,22 +116,22 @@ sync_geo_and_timezone() {
   # Проверка ожидаемого штата/региона и города (без учёта регистра), если заданы в .env
   if [ -n "$EXPECTED_REGION" ]; then
     if [ -z "$got_region" ]; then
-      echo "[GATE FAIL] Не удалось определить регион/штат по IP (ожидали: $EXPECTED_REGION)" >&2
+      record_gate_fail "Не удалось определить регион/штат по IP (ожидали: $EXPECTED_REGION)"
       return 1
     fi
     if [ "${got_region,,}" != "${EXPECTED_REGION,,}" ]; then
-      echo "[GATE FAIL] Регион/штат не совпадает! Ожидали: $EXPECTED_REGION, получили: $got_region (city=$got_city, country=$got_country)" >&2
+      record_gate_fail "Регион/штат не совпадает! Ожидали: $EXPECTED_REGION, получили: $got_region (city=$got_city, country=$got_country)"
       return 1
     fi
   fi
 
   if [ -n "$EXPECTED_CITY" ]; then
     if [ -z "$got_city" ]; then
-      echo "[GATE FAIL] Не удалось определить город по IP (ожидали: $EXPECTED_CITY)" >&2
+      record_gate_fail "Не удалось определить город по IP (ожидали: $EXPECTED_CITY)"
       return 1
     fi
     if [ "${got_city,,}" != "${EXPECTED_CITY,,}" ]; then
-      echo "[GATE FAIL] Город не совпадает! Ожидали: $EXPECTED_CITY, получили: $got_city (region=$got_region, country=$got_country)" >&2
+      record_gate_fail "Город не совпадает! Ожидали: $EXPECTED_CITY, получили: $got_city (region=$got_region, country=$got_country)"
       return 1
     fi
   fi
@@ -130,25 +167,26 @@ check_trace_output() {
   got_colo="$(printf '%s\n' "$trace" | awk -F= '$1=="colo"{print $2}')"
 
   if [ -z "$got_ip" ] || [ -z "$got_loc" ]; then
-    echo "[GATE FAIL] Пустой или некорректный ответ от $TRACE_URL" >&2
+    record_gate_fail "Пустой или некорректный ответ от $TRACE_URL"
     return 1
   fi
 
   if [ -n "$EXPECTED_IP" ] && [ "$got_ip" != "$EXPECTED_IP" ]; then
-    echo "[GATE FAIL] IP не совпадает! Ожидали: $EXPECTED_IP, получили: $got_ip (loc=$got_loc, colo=$got_colo)" >&2
+    record_gate_fail "IP не совпадает! Ожидали: $EXPECTED_IP, получили: $got_ip (loc=$got_loc, colo=$got_colo)"
     return 1
   fi
 
   if [ -n "$EXPECTED_LOC" ] && [ "$got_loc" != "$EXPECTED_LOC" ]; then
-    echo "[GATE FAIL] LOC не совпадает! Ожидали: $EXPECTED_LOC, получили: $got_loc (ip=$got_ip, colo=$got_colo)" >&2
+    record_gate_fail "Страна (LOC) не совпадает! Ожидали: $EXPECTED_LOC, получили: $got_loc (ip=$got_ip, colo=$got_colo)"
     return 1
   fi
 
   if [ -n "$EXPECTED_COLO" ] && [ "$got_colo" != "$EXPECTED_COLO" ]; then
-    echo "[GATE FAIL] COLO не совпадает! Ожидали: $EXPECTED_COLO, получили: $got_colo (ip=$got_ip, loc=$got_loc)" >&2
+    record_gate_fail "CF colo не совпадает! Ожидали: $EXPECTED_COLO, получили: $got_colo (ip=$got_ip, loc=$got_loc)"
     return 1
   fi
 
+  printf '%s|%s|%s\n' "$got_ip" "$got_loc" "$got_colo" > "$TRACE_RUNTIME_FILE" 2>/dev/null || true
   echo "[GATE OK] ip=$got_ip loc=$got_loc colo=$got_colo"
   return 0
 }
@@ -189,12 +227,20 @@ ensure_vpn_started() {
   if [ "$mode" = "xray" ]; then
     if ! systemctl is-active --quiet xray-claude.service; then
       echo "==> Запускаю xray-claude.service..."
-      systemctl start xray-claude.service
+      if ! systemctl start xray-claude.service; then
+        echo "--- Причина ошибки xray-claude.service (journalctl) ---" >&2
+        journalctl -u xray-claude.service -n 12 --no-pager -o cat >&2 || true
+        return 1
+      fi
     fi
   fi
   if ! systemctl is-active --quiet sing-box-claude.service; then
     echo "==> Запускаю sing-box-claude.service..."
-    systemctl start sing-box-claude.service
+    if ! systemctl start sing-box-claude.service; then
+      echo "--- Причина ошибки sing-box-claude.service (journalctl) ---" >&2
+      journalctl -u sing-box-claude.service -n 12 --no-pager -o cat >&2 || true
+      return 1
+    fi
   fi
 }
 
@@ -207,7 +253,7 @@ cmd_verify_probe() {
     fi
     sleep 1
   done
-  echo "[GATE FAIL] Не удалось получить ответ от $TRACE_URL через $PROBE_SOCKS" >&2
+  record_gate_fail "Нет ответа от $TRACE_URL через VPN-туннель ($PROBE_SOCKS) — проверьте VPN-ссылку и сервер"
   return 1
 }
 
@@ -239,6 +285,7 @@ cmd_verify_and_open() {
   ip -n "$NS" addr replace 172.19.0.1/30 dev "$TUN_DEV"
   ip -n "$NS" link set "$TUN_DEV" mtu 1400 up
   ip -n "$NS" route replace default dev "$TUN_DEV"
+  rm -f "$ERR_RUNTIME_FILE" 2>/dev/null || true
   echo "[GATE OPEN] Интерфейс $TUN_DEV перенесён в netns $NS, маршрут default открыт"
 }
 
@@ -249,6 +296,30 @@ cmd_verify_netns() {
     return 1
   fi
   check_trace_output "$trace"
+}
+
+cmd_start_vpn() {
+  local mode
+  mode="$(cat /etc/claude-guard/transport.mode 2>/dev/null || echo xray)"
+  rm -f "$ERR_RUNTIME_FILE" 2>/dev/null || true
+  systemctl start claude-netns.service 2>/dev/null || true
+  if [ "$mode" = "xray" ]; then
+    echo "==> Запускаю / перезапускаю xray-claude.service..."
+    if ! systemctl restart xray-claude.service; then
+      echo "--- Причина ошибки xray-claude.service (journalctl) ---" >&2
+      journalctl -u xray-claude.service -n 12 --no-pager -o cat >&2 || true
+      print_vpn_diagnostics
+      return 1
+    fi
+  fi
+  echo "==> Запускаю / перезапускаю sing-box-claude.service..."
+  if ! systemctl restart sing-box-claude.service; then
+    echo "--- Причина ошибки sing-box-claude.service (journalctl) ---" >&2
+    journalctl -u sing-box-claude.service -n 12 --no-pager -o cat >&2 || true
+    print_vpn_diagnostics
+    return 1
+  fi
+  cmd_status
 }
 
 exec_in_netns() {
@@ -304,7 +375,7 @@ exec_in_netns() {
     GUI_BACKEND="$GUI_BACKEND" \
     XCURSOR_THEME="Adwaita" \
     XCURSOR_SIZE="24" \
-    BROWSER="/usr/local/bin/opera-en" \
+    BROWSER="/usr/local/bin/brave-en" \
     "$@"
 }
 
@@ -352,15 +423,21 @@ cmd_desktop() {
   fi
 }
 
-cmd_opera() {
+cmd_brave() {
   ensure_vpn_started
   cmd_verify_netns
+  local bin="/usr/local/bin/brave-en"
+  [ -x "$bin" ] || bin="/usr/local/bin/opera-en"
   if [ $# -gt 0 ]; then
-    echo "==> Запускаю Opera EN-US внутри $NS ($*)..."
+    echo "==> Запускаю Brave EN-US внутри $NS ($*)..."
   else
-    echo "==> Запускаю Opera EN-US внутри $NS..."
+    echo "==> Запускаю Brave EN-US внутри $NS..."
   fi
-  exec_in_netns /usr/local/bin/opera-en "$@"
+  exec_in_netns "$bin" "$@"
+}
+
+cmd_opera() {
+  cmd_brave "$@"
 }
 
 cmd_shell() {
@@ -384,16 +461,17 @@ cmd_run() {
 }
 
 cmd_status() {
-  local mode xray_ver
+  local mode xray_ver sb_state ok="1"
   mode="$(cat /etc/claude-guard/transport.mode 2>/dev/null || echo xray)"
   xray_ver="$(/usr/local/bin/xray version 2>/dev/null | head -n 1 | awk '{print $2}' || cat /etc/claude-guard/xray.version 2>/dev/null || echo unknown)"
+  sb_state="$(get_service_state sing-box-claude.service)"
   echo "=== Сервисы (транспорт: $mode, xray: $xray_ver) ==="
-  echo "  claude-netns:    $(systemctl is-active claude-netns.service 2>/dev/null || echo inactive)"
+  echo "  claude-netns:    $(get_service_state claude-netns.service)"
   if [ "$mode" = "xray" ]; then
-    echo "  xray-claude:     $(systemctl is-active xray-claude.service 2>/dev/null || echo inactive)"
+    echo "  xray-claude:     $(get_service_state xray-claude.service)"
   fi
-  echo "  sing-box-claude: $(systemctl is-active sing-box-claude.service 2>/dev/null || echo inactive)"
-  echo "  claude-portfwd:  $(systemctl is-active claude-portfwd.service 2>/dev/null || echo inactive) (ports: ${FORWARD_PORTS:-none})"
+  echo "  sing-box-claude: ${sb_state}"
+  echo "  claude-portfwd:  $(get_service_state claude-portfwd.service) (ports: ${FORWARD_PORTS:-none})"
   echo "  fs-access-mode:  ${FS_ACCESS_MODE} (mounts: $(wc -l < "$ACTIVE_MOUNTS_FILE" 2>/dev/null || echo 0))"
   if [ -s "$ACTIVE_MOUNTS_FILE" ]; then
     while IFS='|' read -r mp wp; do
@@ -407,25 +485,36 @@ cmd_status() {
   echo "=== Проверка claude.ai/cdn-cgi/trace изнутри $NS ==="
   if trace="$(ip netns exec "$NS" curl -4 -fsS --max-time 8 "$TRACE_URL" 2>/dev/null)"; then
     printf '%s\n' "$trace" | grep -E '^(ip|loc|colo|tls|http)=' || true
-    check_trace_output "$trace" || true
-    [ -f "$GEO_RUNTIME_FILE" ] && cat "$GEO_RUNTIME_FILE" || true
+    if check_trace_output "$trace"; then
+      [ -f "$GEO_RUNTIME_FILE" ] && cat "$GEO_RUNTIME_FILE" || true
+    else
+      ok="0"
+    fi
   else
     echo "  [НЕТ СЕТИ / ЗАБЛОКИРОВАНО]"
+    ok="0"
+  fi
+  if [ "$sb_state" != "active" ] || [ "$ok" != "1" ]; then
+    echo ""
+    echo "=== Причина ошибки VPN ==="
+    print_vpn_diagnostics
+    ok="0"
   fi
   echo ""
   echo "=== Лог мини-ТСПУ ($LOG_FILE) ==="
   if [ -f "$LOG_FILE" ]; then
     echo "  Размер: $(du -h "$LOG_FILE" | cut -f1)"
-    tail -n 25 "$LOG_FILE"
+    tail -n 15 "$LOG_FILE"
   else
     echo "  (лог ещё не создан)"
   fi
+  [ "$ok" = "1" ]
 }
 
 cmd_reset_id() {
-  local with_opera="0"
-  if [ "${1:-}" = "--with-opera" ]; then
-    with_opera="1"
+  local with_browser="0"
+  if [ "${1:-}" = "--with-opera" ] || [ "${1:-}" = "--with-browser" ]; then
+    with_browser="1"
   fi
 
   local user_home
@@ -434,8 +523,9 @@ cmd_reset_id() {
   echo "==> Останавливаю процессы Claude..."
   pkill -u "$WSL_USER" -f claude-desktop 2>/dev/null || true
   pkill -u "$WSL_USER" -x claude 2>/dev/null || true
-  if [ "$with_opera" = "1" ]; then
-    echo "==> Останавливаю Opera..."
+  if [ "$with_browser" = "1" ]; then
+    echo "==> Останавливаю Brave / браузер..."
+    pkill -u "$WSL_USER" -f brave 2>/dev/null || true
     pkill -u "$WSL_USER" -x opera 2>/dev/null || true
   fi
   sleep 1
@@ -452,9 +542,10 @@ cmd_reset_id() {
     "${user_home}/.local/share/keyrings"
   ensure_default_keyring
 
-  if [ "$with_opera" = "1" ]; then
-    echo "==> Удаляю профиль и куки Opera (~/.config/opera, ~/.cache/opera)..."
-    rm -rf "${user_home}/.config/opera" "${user_home}/.cache/opera"
+  if [ "$with_browser" = "1" ]; then
+    echo "==> Удаляю профиль и куки Brave (~/.config/BraveSoftware, ~/.cache/BraveSoftware)..."
+    rm -rf "${user_home}/.config/BraveSoftware" "${user_home}/.cache/BraveSoftware" \
+           "${user_home}/.config/opera" "${user_home}/.cache/opera"
   fi
 
   local old_mid="(none)"
@@ -476,7 +567,7 @@ cmd_reset_id() {
   echo "[RESET OK]"
   echo "  Старый machine-id: $old_mid"
   echo "  Новый  machine-id: $new_mid"
-  echo "  Очищены: .claude, .claude.json*, ~/.config/Claude$([ "$with_opera" = "1" ] && echo ', ~/.config/opera')"
+  echo "  Очищены: .claude, .claude.json*, ~/.config/Claude$([ "$with_browser" = "1" ] && echo ', ~/.config/BraveSoftware')"
   echo "  Совет: после сброса machine-id можно перезапустить WSL (wsl --terminate), чтобы D-Bus/systemd подхватили новый ID."
 }
 
@@ -640,10 +731,12 @@ case "${1:-}" in
   bypass-host-tun) cmd_bypass_host_tun ;;
   verify-netns)    cmd_verify_netns ;;
   desktop)         cmd_desktop ;;
+  brave)           shift; cmd_brave "$@" ;;
   opera)           shift; cmd_opera "$@" ;;
   shell)           cmd_shell ;;
   run)             shift; cmd_run "$@" ;;
   status)          cmd_status ;;
+  start-vpn)       cmd_start_vpn ;;
   install-xray)    shift; cmd_install_xray "${1:-}" ;;
   apply-mounts)    shift; cmd_apply_mounts "$@" ;;
   reset-id)        shift; cmd_reset_id "$@" ;;

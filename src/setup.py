@@ -107,7 +107,7 @@ FIELD_META: list[dict[str, str]] = [
     {"key": "WSL_DISTRO", "label": "Имя WSL-дистрибутива", "desc": "Имя системы в wsl -l -v (например ubuntu-claude)"},
     {"key": "WSL_DIR", "label": "Папка диска (ext4.vhdx)", "desc": "Где хранится виртуальный диск Linux (лучше SSD 15+ ГБ)"},
     {"key": "WSL_IMAGE", "label": "Образ Ubuntu (.wsl / .tar.gz)", "desc": "Любой образ Ubuntu 24.04+ (Проводник или авто-скачивание 24.04 LTS)"},
-    {"key": "WSL_USER", "label": "Пользователь Linux", "desc": "Обычный пользователь для песочницы Opera и Claude (sudo без пароля)"},
+    {"key": "WSL_USER", "label": "Пользователь Linux", "desc": "Обычный пользователь для песочницы Brave и Claude (sudo без пароля)"},
     {"key": "VPN_URI", "label": "VPN ссылка (VLESS / HY2)", "desc": "vless:// или hysteria2:// из v2rayN / Hiddify"},
     {"key": "VPN_SERVER_IP", "label": "Входной IPv4 VPN-сервера", "desc": "Адрес подключения Xray / sing-box (ipv4_only, не выходной IP)"},
     {"key": "XRAY_VERSION", "label": "Версия ядра VLESS (Xray)", "desc": "latest или конкретный релиз XTLS/Xray-core (если сервер на старой версии)"},
@@ -124,12 +124,12 @@ FIELD_META: list[dict[str, str]] = [
     {"key": "TRUSTED_MOUNTS", "label": "Разрешённые папки (mount)", "desc": "Пары Win⇒Ubuntu, например C:\\dev\\projects=>/projects (подпапки доступны)"},
     {"key": "LOG_MAX_MB", "label": "Лимит лога (МБ)", "desc": "Максимальный размер /var/log/claude-guard/sing-box.log"},
     {"key": "INSTALL_CLAUDE_CLI", "label": "Claude Code CLI", "desc": "1 — ставить консольный claude, 0 — только Desktop"},
-    {"key": "GUI_BACKEND", "label": "Графика WSLg (X11/Wayland)", "desc": "x11 — стабильный режим для Opera и Claude с GPU (рекомендуется); wayland — эксперимент"},
+    {"key": "GUI_BACKEND", "label": "Графика WSLg (X11/Wayland)", "desc": "x11 — стабильный режим для Brave и Claude с GPU (рекомендуется); wayland — нативный Wayland"},
 ]
 
 INSTALL_STEPS = [
     {"title": "Образ Ubuntu", "subs": ["Импорт / проверка WSL", "Копирование .env и иконки"]},
-    {"title": "Система и приложения", "subs": ["Локаль, git и Zsh (OMZ)", "Xray-core и sing-box", "Браузер Opera EN-US", "Claude Desktop и CLI", "Службы systemd и порты"]},
+    {"title": "Система и приложения", "subs": ["Локаль, git и Zsh (OMZ)", "Xray-core и sing-box", "Браузер Brave EN-US", "Claude Desktop и CLI", "Службы systemd и порты"]},
     {"title": "Перезапуск WSL", "subs": ["Остановка дистрибутива", "Активация systemd"]},
     {"title": "VPN и проверка", "subs": ["Запуск xray / sing-box", "Проверка claude.ai/trace"]},
 ]
@@ -591,7 +591,7 @@ def check_system_prereqs(wsl_dir: str, wsl_ver_raw: str = "") -> list[dict[str, 
     if build >= 22000:
         checks.append({"id": "win", "title": f"Windows 11 (сборка {build})", "status": "ok", "detail": "Поддерживает WSL 2/3 и графические окна WSLg."})
     elif build >= 19041:
-        checks.append({"id": "win", "title": f"Windows 10 (сборка {build})", "status": "warn", "detail": "WSL 2 работает, но окна Claude Desktop / Opera через WSLg полноценно поддерживаются только на Windows 11."})
+        checks.append({"id": "win", "title": f"Windows 10 (сборка {build})", "status": "warn", "detail": "WSL 2 работает, но окна Claude Desktop / Brave через WSLg полноценно поддерживаются только на Windows 11."})
     else:
         checks.append({"id": "win", "title": f"Устаревшая сборка Windows ({build or '?'})", "status": "err", "detail": "Для WSL 2/3 требуется Windows 11 (или минимум Windows 10 2004+)."})
 
@@ -715,6 +715,9 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
             "distros": [],
             "running_distros": [],
             "vpn_service": "unknown",
+            "vpn_error": "",
+            "live_trace": None,
+            "live_geo": None,
             "needs_provision_update": False,
             "prereqs": check_system_prereqs(wsl_dir, ""),
         }
@@ -749,25 +752,60 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
 
     reprov_marker = ROOT_DIR / ".wcg-reprovision"
     vpn_service = "stopped"
+    vpn_error = ""
+    live_trace: dict | None = None
+    live_geo: dict | None = None
     needs_provision_update = (distro_name in distros) and reprov_marker.exists()
     if distro_name in running:
         try:
+            probe_cmd = (
+                "st=$(systemctl is-active sing-box-claude.service 2>/dev/null || true); "
+                "printf '%s\\n' \"$st\" | head -n 1; "
+                "echo '---SHA---'; cat /etc/claude-guard/provision.sha256 2>/dev/null || true; "
+                "echo '---ERR---'; "
+                "if [ -s /etc/claude-guard/last-error ]; then head -n 1 /etc/claude-guard/last-error; "
+                "elif [ \"$(printf '%s' \"$st\" | head -n 1)\" != 'active' ]; then "
+                "journalctl -u sing-box-claude.service -n 25 --no-pager -o cat 2>/dev/null | grep -E '\\[GATE FAIL\\]|FATAL|ERROR' | tail -n 1 || true; fi; "
+                "echo '---TRACE---'; cat /run/claude-guard.trace 2>/dev/null || true; "
+                "echo '---GEO---'; cat /run/claude-guard.geo 2>/dev/null || true"
+            )
             r = subprocess.run(
-                [
-                    "wsl", "-d", distro_name, "-u", "root", "--", "bash", "-c",
-                    "systemctl is-active sing-box-claude.service 2>/dev/null || true; "
-                    "echo '---SHA---'; "
-                    "cat /etc/claude-guard/provision.sha256 2>/dev/null || true",
-                ],
+                ["wsl", "-d", distro_name, "-u", "root", "--", "bash", "-c", probe_cmd],
                 capture_output=True,
-                timeout=5,
+                timeout=6,
                 creationflags=CREATE_NO_WINDOW,
             )
             out = r.stdout.decode("utf-8", errors="ignore")
-            parts = out.split("---SHA---", 1)
-            st = parts[0].strip().splitlines()[0].strip() if parts[0].strip() else ""
+            s_parts = out.split("---SHA---", 1)
+            st = s_parts[0].strip().splitlines()[0].strip() if s_parts[0].strip() else ""
             vpn_service = "active" if st == "active" else (st or "inactive")
-            remote_sha = parts[1].strip() if len(parts) > 1 else ""
+            rest = s_parts[1] if len(s_parts) > 1 else ""
+            e_parts = rest.split("---ERR---", 1)
+            remote_sha = e_parts[0].strip()
+            rest = e_parts[1] if len(e_parts) > 1 else ""
+            t_parts = rest.split("---TRACE---", 1)
+            raw_err = t_parts[0].strip()
+            rest = t_parts[1] if len(t_parts) > 1 else ""
+            g_parts = rest.split("---GEO---", 1)
+            raw_trace = g_parts[0].strip()
+            raw_geo = g_parts[1].strip() if len(g_parts) > 1 else ""
+
+            if vpn_service != "active" and raw_err:
+                vpn_error = re.sub(r"^\[GATE FAIL\]\s*", "", raw_err).strip()
+            if vpn_service == "active" and raw_trace:
+                tp = raw_trace.split("|")
+                if len(tp) >= 2 and tp[0]:
+                    live_trace = {"ip": tp[0], "loc": tp[1], "colo": tp[2] if len(tp) > 2 else ""}
+            if vpn_service == "active" and raw_geo:
+                mg = GATE_GEO_RE.search(raw_geo)
+                if mg:
+                    live_geo = {
+                        "country": mg.group(1).strip(),
+                        "region": mg.group(2).strip(),
+                        "city": mg.group(3).strip(),
+                        "tz": mg.group(4).strip(),
+                    }
+
             local_sha = _local_provision_sha256()
             if local_sha:
                 if remote_sha == local_sha:
@@ -785,6 +823,9 @@ def check_wsl_info(distro_name: str, wsl_dir: str = "") -> dict:
         "distros": distros,
         "running_distros": running,
         "vpn_service": vpn_service,
+        "vpn_error": vpn_error,
+        "live_trace": live_trace,
+        "live_geo": live_geo,
         "needs_provision_update": needs_provision_update,
         "prereqs": check_system_prereqs(wsl_dir, ver_raw),
     }
@@ -1003,6 +1044,7 @@ class GuardBackend:
             "distros": self._sys_info["distros"],
             "running_distros": self._sys_info.get("running_distros", []),
             "vpn_service": self._sys_info.get("vpn_service", "unknown"),
+            "vpn_error": self._sys_info.get("vpn_error", ""),
             "needs_provision_update": bool(self._sys_info.get("needs_provision_update", False)),
             "prereqs": self._sys_info.get("prereqs", []),
             "last_trace": self._last_trace,
@@ -1019,12 +1061,23 @@ class GuardBackend:
         self._ready = True
         return self._build_state_payload()
 
+    def _sync_sys_info(self, info: dict) -> None:
+        self._sys_info = info
+        if info.get("vpn_service") != "active":
+            self._last_trace = None
+            self._last_geo = None
+        else:
+            if info.get("live_trace"):
+                self._last_trace = info["live_trace"]
+            if info.get("live_geo"):
+                self._last_geo = info["live_geo"]
+
     def refresh_system_async(self) -> None:
         """В фоне проверяет WSL, системные требования, дистрибутивы и статус sing-box."""
         def worker() -> None:
             info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"), self._cfg.get("WSL_DIR", ""))
             info["wsl_checking"] = False
-            self._sys_info = info
+            self._sync_sys_info(info)
             self._eval("_renderState", self._build_state_payload())
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1067,7 +1120,7 @@ class GuardBackend:
         extra_note = ""
         if key == "GUI_BACKEND" and self._cfg.get("WSL_DISTRO") in self._sys_info.get("distros", []):
             if _push_file_to_wsl(self._cfg["WSL_DISTRO"], ENV_FILE, "/etc/claude-guard/config.env", chmod="600"):
-                extra_note = " (применится при следующем запуске Claude / Opera)"
+                extra_note = " (применится при следующем запуске Claude / Brave)"
         st = self._build_state_payload()
         st["_log"] = f"Сохранено: {key} = {mask_uri(value) if key == 'VPN_URI' else value}{extra_note}"
         return st
@@ -1587,7 +1640,9 @@ class GuardBackend:
                 if refresh_after:
                     info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"), self._cfg.get("WSL_DIR", ""))
                     info["wsl_checking"] = False
-                    self._sys_info = info
+                    if not ok and last_err_line and not info.get("vpn_error"):
+                        info["vpn_error"] = re.sub(r"^\[GATE FAIL\]\s*", "", last_err_line).strip()
+                    self._sync_sys_info(info)
 
                 summary = self._build_completion_summary(kind, ok, rc, found_trace, last_err_line)
                 self._eval(
@@ -1631,10 +1686,11 @@ class GuardBackend:
         self, kind: str, ok: bool, rc: int, trace: dict | None, last_err: str
     ) -> str:
         if not ok:
-            return last_err or f"Операция завершилась с кодом {rc}. Подробности в журнале ниже."
+            clean = re.sub(r"^\[GATE FAIL\]\s*", "", last_err or "").strip()
+            return clean or f"Операция завершилась с кодом {rc}. Подробности в журнале ниже."
         if kind == "install":
             ip_txt = f" Выходной IP: {trace['ip']} ({trace['loc']})." if trace else ""
-            return f"Дистрибутив {self._cfg['WSL_DISTRO']} установлен и настроен.{ip_txt} Можно запускать Claude Desktop или Opera EN-US."
+            return f"Дистрибутив {self._cfg['WSL_DISTRO']} установлен и настроен.{ip_txt} Можно запускать Claude Desktop или Brave EN-US."
         if kind == "status":
             if trace:
                 colo = f", {trace['colo']}" if trace.get("colo") else ""
@@ -1655,9 +1711,9 @@ class GuardBackend:
         if kind == "desktop":
             return "Команда запуска Claude Desktop выполнена."
         if kind == "opera":
-            return "Окно Opera EN-US запущено внутри изолированного claude-vpn."
+            return "Окно Brave EN-US запущено внутри изолированного claude-vpn."
         if kind == "cleanip":
-            return "В Opera EN-US открыт cleanip.io — проверьте чистоту IP, WebRTC и таймзону перед работой с Claude."
+            return "В Brave EN-US открыт cleanip.io — проверьте чистоту IP, WebRTC, отпечаток и таймзону перед работой с Claude."
         return "Операция успешно завершена."
 
     def _wsl_bash_cmd(self, bash_cmd: str) -> list[str]:
@@ -1688,8 +1744,13 @@ class GuardBackend:
                 "python3 /usr/local/bin/render-singbox.py && "
                 + xray_step
                 + "if [ \"$(cat /etc/claude-guard/transport.mode 2>/dev/null)\" = 'xray' ]; then "
-                "systemctl restart xray-claude.service; else systemctl stop xray-claude.service 2>/dev/null || true; fi && "
-                "systemctl restart sing-box-claude.service && "
+                "if ! systemctl restart xray-claude.service; then "
+                "echo '--- Причина ошибки xray-claude.service (journalctl) ---' >&2; "
+                "journalctl -u xray-claude.service -n 12 --no-pager -o cat >&2 || true; exit 1; fi; "
+                "else systemctl stop xray-claude.service 2>/dev/null || true; fi && "
+                "if ! systemctl restart sing-box-claude.service; then "
+                "echo '--- Причина ошибки sing-box-claude.service (journalctl) ---' >&2; "
+                "journalctl -u sing-box-claude.service -n 12 --no-pager -o cat >&2 || true; exit 1; fi && "
                 "/usr/local/bin/claude-gate.sh status"
             )
             files = [
@@ -1956,8 +2017,15 @@ class GuardBackend:
 
                 rc = proc.wait()
                 if rc != 0 and not announced:
-                    summary = last_err or f"Не удалось запустить (код {rc}). Подробности в журнале ниже."
+                    clean_err = re.sub(r"^\[GATE FAIL\]\s*", "", last_err or "").strip()
+                    summary = clean_err or f"Не удалось запустить (код {rc}). Подробности в журнале ниже."
                     self._js_log(f"Ошибка: {title} (код {rc})", "log-err")
+                    info = check_wsl_info(self._cfg.get("WSL_DISTRO", "ubuntu-claude"), self._cfg.get("WSL_DIR", ""))
+                    info["wsl_checking"] = False
+                    if clean_err and not info.get("vpn_error"):
+                        info["vpn_error"] = clean_err
+                    self._sync_sys_info(info)
+                    self._eval("_renderState", self._build_state_payload())
                     self._eval(
                         "_onTaskEnd",
                         {"ok": False, "code": rc, "title": title, "kind": kind, "summary": summary, "trace": None},
@@ -1982,11 +2050,11 @@ class GuardBackend:
 
     def run_opera(self, url: str = "") -> None:
         self._cfg = load_env(ENV_FILE)
-        cmd = ["wsl", "-d", self._cfg["WSL_DISTRO"], "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "opera"]
+        cmd = ["wsl", "-d", self._cfg["WSL_DISTRO"], "-u", "root", "--", "/usr/local/bin/claude-gate.sh", "brave"]
         if url:
             cmd.append(url)
         self._launch_gui_app(
-            "Проверка чистоты IP (cleanip.io в Opera)" if url else "Запуск Opera EN-US внутри claude-vpn",
+            "Проверка чистоты IP (cleanip.io в Brave)" if url else "Запуск Brave EN-US внутри claude-vpn",
             cmd,
             kind="cleanip" if url else "opera",
         )
@@ -2017,13 +2085,31 @@ class GuardBackend:
                 return
         self._js_log(f"Открыт терминал Zsh/Bash внутри {distro} / claude-vpn", "log-info")
 
+    def run_start_vpn(self) -> None:
+        self._cfg = load_env(ENV_FILE)
+        files = [
+            (ENV_FILE, "/etc/claude-guard/config.env", "600"),
+            (SRC_DIR / "scripts" / "claude-gate.sh", "/usr/local/bin/claude-gate.sh", "755"),
+        ]
+        self._run_bg(
+            "Подключение VPN (Xray + sing-box)",
+            self._wsl_bash_cmd("/usr/local/bin/claude-gate.sh start-vpn"),
+            kind="vpn",
+            refresh_after=True,
+            pre_sync=files,
+        )
+
     def run_status(self) -> None:
-        ps = get_powershell_exe()
+        self._cfg = load_env(ENV_FILE)
+        files = [
+            (SRC_DIR / "scripts" / "claude-gate.sh", "/usr/local/bin/claude-gate.sh", "755"),
+        ]
         self._run_bg(
             "Проверка VPN, trace и лога мини-ТСПУ",
-            [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SRC_DIR / "status.ps1")],
+            self._wsl_bash_cmd("/usr/local/bin/claude-gate.sh status"),
             kind="status",
             refresh_after=True,
+            pre_sync=files,
         )
 
     def make_shortcuts(self, also_desktop: bool) -> None:
@@ -2106,7 +2192,7 @@ def build_tray_icon(backend: GuardBackend) -> pystray.Icon:
         pystray.MenuItem("Открыть WSL Claude Guard", lambda i, it: backend.show_window(), default=True),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Claude Desktop", lambda i, it: backend.run_desktop()),
-        pystray.MenuItem("Opera EN-US", lambda i, it: backend.run_opera()),
+        pystray.MenuItem("Brave EN-US", lambda i, it: backend.run_opera()),
         pystray.MenuItem("Чистота IP (CleanIP)", lambda i, it: backend.run_cleanip()),
         pystray.MenuItem("Bash (claude-vpn)", lambda i, it: backend.run_bash()),
         pystray.MenuItem("Проверить статус VPN", _on_status),

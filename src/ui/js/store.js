@@ -13,6 +13,7 @@
       distros: [],
       running_distros: [],
       vpn_service: 'checking',
+      vpn_error: '',
       needs_provision_update: false,
       prereqs: [],
       last_trace: null,
@@ -197,12 +198,12 @@
     if (item.key === 'GUI_BACKEND') {
       openModal('choice', {
         title: 'Графический бэкенд WSLg (GUI_BACKEND)',
-        hint: 'Переключение применяется при следующем запуске Claude Desktop и Opera (переустановка не нужна).',
+        hint: 'Переключение применяется при следующем запуске Claude Desktop и Brave (переустановка не нужна).',
         key: 'GUI_BACKEND',
         allowCustom: false,
         choices: [
-          ['x11 — через XWayland (рекомендуется: стабильно с Opera и Claude + GPU)', 'x11'],
-          ['wayland — нативный Wayland (экспериментально: Opera на WSLg может падать)', 'wayland'],
+          ['x11 — через XWayland (рекомендуется: стабильно с Brave и Claude + GPU)', 'x11'],
+          ['wayland — нативный Wayland (быстрый скролл и 2 монитора без XWayland)', 'wayland'],
         ],
       });
       return;
@@ -253,6 +254,7 @@
     async runOpera() { await api().run_opera(''); },
     async runCleanIp() { await api().run_cleanip(); },
     async runBash() { await api().run_bash(); },
+    async runStartVpn() { await api().run_start_vpn(); },
     async runStatus() { await api().run_status(); },
   };
 

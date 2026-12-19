@@ -1,6 +1,6 @@
 # WSL Claude Guard (`ubuntu-claude`)
 
-Коробочная изолированная среда для запуска **официального Claude Desktop / Claude Code** и **Opera Worldwide (EN-US)** на Windows 11 через **WSL 3.x + WSLg** с железным killswitch, «мини-ТСПУ», родным **Xray-core** (с выбором версии ядра) и **нативным Windows 11 Fluent GUI (`pywebview` + системный трей + иконка в таскбаре)**.
+Коробочная изолированная среда для запуска **официального Claude Desktop / Claude Code** и **Brave Browser (EN-US + встроенный антифингерпринтинг Shields)** на Windows 11 через **WSL 3.x + WSLg** с железным killswitch, «мини-ТСПУ», родным **Xray-core** (с выбором версии ядра) и **нативным Windows 11 Fluent GUI (`pywebview` + системный трей + иконка в таскбаре)**.
 
 > **Инструкция для пользователей (без тех. жаргона):** открыть онлайн → **[WSL Claude Guard Guide](https://fivgpn.pages.fivgpn.com/wsl-claude-code-desktop/)** *(или локально [readme.html](readme.html))*.
 
@@ -42,7 +42,7 @@ wsl-claude/
 
 При старте приложение само проверяет готовность Windows (индикатор **«ПК: готов / проблемы»** вверху окна) и умеет починить всё одной кнопкой **«Исправить (Админ)»** (`src\fix-wsl-prereqs.ps1`):
 
-- **Windows 11** (сборка 22000+ для нативных окон Claude Desktop и Opera через WSLg) и 12–15 ГБ свободного места.
+- **Windows 11** (сборка 22000+ для нативных окон Claude Desktop и Brave через WSLg) и 12–15 ГБ свободного места.
 - **Аппаратная виртуализация в BIOS/UEFI**: **Intel VT-x** (*Virtualization Technology*) или **AMD-V / SVM Mode** (включается в BIOS).
 - **Платформа виртуальной машины (`VirtualMachinePlatform`) + `Microsoft-Windows-Subsystem-Linux` + гипервизор (`bcdedit /set hypervisorlaunchtype auto`)** — работает и на **Windows 11 Home**, полноценный Hyper-V Manager не обязателен.
 - **WSL 2.x / 3.x + WSLg** (`wsl --update`, служба `WSLService` не отключена).
@@ -66,20 +66,20 @@ wsl-claude/
 | `WSL_DISTRO` | Имя изолированной Linux-системы в `wsl -l -v` (например `ubuntu-claude`). |
 | `WSL_DIR` | Папка на диске Windows для `ext4.vhdx` (лучше SSD 15+ ГБ). |
 | `WSL_IMAGE` | Установочный образ Ubuntu (`.wsl` или `.rootfs.tar.gz`). |
-| `WSL_USER` | Обычный Linux-пользователь (не `root` — нужен для песочницы Opera и Claude; `sudo` без пароля). |
+| `WSL_USER` | Обычный Linux-пользователь (не `root` — нужен для песочницы Brave и Claude; `sudo` без пароля, группы `video,render` для аппаратного GPU). |
 | `VPN_URI` | Ссылка `vless://...` (Reality / Vision / xHTTP / gRPC / WS / TCP) или `hysteria2://...` из `v2rayN`. |
 | `VPN_SERVER_IP` | **Входной** IPv4 вашего VPN-сервера (куда подключается Xray/sing-box, `ipv4_only`). |
 | `XRAY_VERSION` | Версия ядра VLESS `XTLS/Xray-core` (`latest` или конкретный тег, например `v25.10.15`). |
 | `EXPECTED_IP` / `EXPECTED_LOC` / `EXPECTED_REGION` / `EXPECTED_CITY` / `EXPECTED_COLO` | Ожидаемый **выходной** IP, страна, штат/регион, город и узел Cloudflare (Geo-данные автозаполняются по IP кнопкой «Определить Geo»). |
 | `DNS_SERVER` | DNS внутри VPN (по умолчанию Google DoH по IP `https://8.8.8.8/dns-query`, также DoT `tls://8.8.8.8:853`). |
-| `TIMEZONE` | `auto` — при каждом старте VPN синхронизирует часовой пояс ОС и Opera по реальному IP (`ipinfo.io/timezone`). |
+| `TIMEZONE` | `auto` — при каждом старте VPN синхронизирует часовой пояс ОС и Brave по реальному IP (`ipinfo.io/json`). |
 | `TRAFFIC_MODE` | `all_vpn` (блок IPv6, STUN/WebRTC и `.ru`/`.рф`/`.su`/`.by`, остальное строго через VPN) или `strict` (только белый список доменов). |
 | `LOG_MAX_MB` | Жёсткий потолок размера лога аудита `/var/log/claude-guard/sing-box.log` (по умолчанию `10` МБ). |
 | `INSTALL_CLAUDE_CLI` | `1` — ставить дополнительно консольный `claude` CLI (с симлинком `/usr/local/bin/claude`). |
 | `FORWARD_PORTS` | Локальные dev-порты для проброса на Windows `localhost` через `socat` (`3000,5173,8000,8080` или `winPort:wslPort`). |
 | `FS_ACCESS_MODE` | Доступ к дискам Windows: `trusted` (**по умолчанию** — `/mnt/c` отключён в `/etc/wsl.conf`, видны только разрешённые папки) или `all` (все диски Windows). |
 | `TRUSTED_MOUNTS` | Список папок Windows → Ubuntu в формате `C:\dev\projects=>/projects;D:\work=>/work` (настраивается в `⋯ Ещё → Папки Windows` с валидатором). |
-| `GUI_BACKEND` | Бэкенд окон WSLg: `x11` (по умолчанию — стабильно для Opera и Claude + аппаратный GPU `video,render`) или `wayland` (экспериментально). Частота монитора (>60 Гц) автоматически прописывается в `%USERPROFILE%\.wslgconfig`. |
+| `GUI_BACKEND` | Бэкенд окон WSLg: `x11` (по умолчанию — стабильно для Brave и Claude + аппаратный GPU `video,render`) или `wayland`. Частота монитора (>60 Гц) автоматически прописывается в `%USERPROFILE%\.wslgconfig`. |
 | `TRAY_ON_CLOSE` / `START_MINIMIZED` | `1`/`0` — сворачивать в трей по `×` и запускать свёрнутым. |
 
 ---
@@ -104,7 +104,7 @@ wsl-claude/
    - Для `xdg-open .` и открытия папок установлен лёгкий файловый менеджер `pcmanfm`.
 6. **Чистое окружение без утечек Windows**:
    - `appendWindowsPath=false` в `/etc/wsl.conf` — Windows-браузер случайно не откроется при OAuth-логине.
-   - Внутри стоит **Opera Worldwide** (`en-US`, политика `WebRtcIPHandling: disable_non_proxied_udp`, блокировка геолокации, отдельный `XDG_RUNTIME_DIR`).
+   - Внутри стоит **Brave Browser (`en-US`)** с аппаратным GPU (`d3d12_dri`), нативной защитой от фингерпринтинга **Brave Shields (Farbling)** для WebGL/WebGPU/Canvas/Audio, реальными Enterprise-политиками `/etc/brave/policies/managed/claude-guard.json` (`WebRtcIPHandling: disable_non_proxied_udp`, отключены Rewards/Wallet/VPN/Leo/News/Tor и телеметрия) и без серой рамки Weston.
    - Таймер `claude-log-trim.timer` держит лог строго в пределах `LOG_MAX_MB` МБ.
 
 ---

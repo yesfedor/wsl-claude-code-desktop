@@ -76,7 +76,7 @@ function New-AppLnk($DestFolder) {
     $sc = $wsh.CreateShortcut($lnkPath)
     $sc.TargetPath = $ExePath
     $sc.WorkingDirectory = $RootDir
-    $sc.Description = "WSL Claude Guard (isolated Claude Desktop & Opera VPN)"
+    $sc.Description = "WSL Claude Guard (isolated Claude Desktop & Brave VPN)"
     if (Test-Path $IcoPath) {
         $sc.IconLocation = "$IcoPath,0"
     }

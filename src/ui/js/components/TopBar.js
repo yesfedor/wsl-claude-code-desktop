@@ -41,17 +41,27 @@ WCG.components.TopBar = {
       const g = st.last_geo;
       const distro = (st.cfg && st.cfg.WSL_DISTRO) || 'ubuntu-claude';
       const exists = (st.distros || []).includes(distro);
-      if (tr && tr.ip) {
-        const place = (g && g.city && g.city !== '?')
-          ? `${g.city}, ${tr.loc}`
-          : (tr.colo ? `${tr.loc} · ${tr.colo}` : tr.loc);
-        const title = g ? `${tr.ip} · ${g.city}, ${g.region}, ${g.country} (${g.tz})` : tr.ip;
-        return { dot: 'ok', text: `VPN: ${tr.ip} (${place})`, title };
+      if (st.wsl_checking) return { dot: 'pulse', text: 'VPN: проверка…', title: '', clickable: false };
+      if (!exists) return { dot: '', text: 'VPN: не установлен', title: '', clickable: false };
+      if (st.vpn_service === 'active') {
+        if (tr && tr.ip) {
+          const place = (g && g.city && g.city !== '?')
+            ? `${g.city}, ${tr.loc}`
+            : (tr.colo ? `${tr.loc} · ${tr.colo}` : tr.loc);
+          const title = g ? `${tr.ip} · ${g.city}, ${g.region}, ${g.country} (${g.tz})` : tr.ip;
+          return { dot: 'ok', text: `VPN: ${tr.ip} (${place})`, title, clickable: true };
+        }
+        return { dot: 'ok', text: 'VPN: активен', title: 'Туннель claude-vpn работает', clickable: true };
       }
-      if (st.wsl_checking) return { dot: '', text: 'VPN: проверка…', title: '' };
-      if (st.vpn_service === 'active') return { dot: 'ok', text: 'VPN: активен', title: '' };
-      if (!exists) return { dot: '', text: 'VPN: не установлен', title: '' };
-      return { dot: '', text: 'VPN: ожидание', title: '' };
+      if (st.vpn_error || st.vpn_service === 'failed' || st.vpn_service === 'activating') {
+        return {
+          dot: 'err',
+          text: 'VPN: ошибка',
+          title: st.vpn_error || 'VPN-сервис не запустился — нажмите для настройки',
+          clickable: true,
+        };
+      }
+      return { dot: 'warn', text: 'VPN: выключен', title: 'Нажмите, чтобы открыть настройки VPN', clickable: true };
     });
 
     const updateTitle = computed(() =>
@@ -84,7 +94,9 @@ WCG.components.TopBar = {
         <span id="chip-distro" class="chip" :title="distroChip.title">
           <span class="dot" :class="distroChip.dot"></span>{{ distroChip.text }}
         </span>
-        <span id="chip-vpn" class="chip" :title="vpnChip.title">
+        <span id="chip-vpn" class="chip" :class="{ clickable: vpnChip.clickable }"
+              :title="vpnChip.title"
+              @click="vpnChip.clickable && actions.openModal('vpn')">
           <span class="dot" :class="vpnChip.dot"></span>{{ vpnChip.text }}
         </span>
 

@@ -185,7 +185,7 @@ WCG.components.SystemModals = {
     <div v-else-if="store.modal.name === 'shortcuts'" class="dialog">
       <div class="dialog-body">
         <h3>Создание Windows-ярлыков (.lnk)</h3>
-        <p class="hint">Создаст ярлыки <b>claude.lnk</b>, <b>opera.lnk</b>, <b>claude-guard.lnk</b> и <b>claude-bash.lnk</b> с фирменной иконкой в папке <b>lnk\\</b> рядом со скриптом.</p>
+        <p class="hint">Создаст ярлыки <b>claude.lnk</b>, <b>brave.lnk</b>, <b>claude-guard.lnk</b> и <b>claude-bash.lnk</b> с фирменной иконкой в папке <b>lnk\\</b> рядом со скриптом.</p>
       </div>
       <div class="dialog-footer">
         <button @click="actions.closeModal()">Отмена</button>
@@ -203,7 +203,7 @@ WCG.components.SystemModals = {
       <div class="dialog-footer">
         <button @click="actions.closeModal()">Отмена</button>
         <button @click="doReset(false)">Только Claude + UUID</button>
-        <button class="danger-fill" @click="doReset(true)">Claude + Opera + UUID</button>
+        <button class="danger-fill" @click="doReset(true)">Claude + Brave + UUID</button>
       </div>
     </div>
   `,
