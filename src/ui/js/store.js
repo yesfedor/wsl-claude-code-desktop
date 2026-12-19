@@ -257,6 +257,7 @@
     async runBash() { await api().run_bash(); },
     async runStartVpn() { await api().run_start_vpn(); },
     async runStatus() { await api().run_status(); },
+    async stopDistro() { await api().stop_distro(); },
   };
 
   // Python -> JS callbacks

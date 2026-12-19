@@ -64,13 +64,25 @@ WCG.components.TopBar = {
       return { dot: 'warn', text: 'VPN: выключен', title: 'Нажмите, чтобы открыть настройки VPN', clickable: true };
     });
 
+    const distroRunning = computed(() => {
+      const name = (st.cfg && st.cfg.WSL_DISTRO) || 'ubuntu-claude';
+      return !st.wsl_checking && (st.running_distros || []).includes(name);
+    });
+
+    const stopTitle = computed(() => {
+      const name = (st.cfg && st.cfg.WSL_DISTRO) || 'ubuntu-claude';
+      return distroRunning.value
+        ? `Остановить среду ${name} (закрыть окна WSL и освободить ОЗУ)`
+        : `Среда ${name} уже остановлена`;
+    });
+
     const updateTitle = computed(() =>
       store.update.hasUpdate
         ? `Доступно обновление (файлов: ${store.update.count})`
         : 'Проверить обновления приложения'
     );
 
-    return { store, actions, prereqChip, wslChip, distroChip, vpnChip, updateTitle };
+    return { store, st, actions, prereqChip, wslChip, distroChip, vpnChip, distroRunning, stopTitle, updateTitle };
   },
   template: `
     <div class="topbar">
@@ -106,6 +118,10 @@ WCG.components.TopBar = {
         <button id="btn-update" class="subtle icon-only" :title="updateTitle" @click="actions.checkUpdates()">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7M5 7l3 3 3-3M3 13h10"/></svg>
           <span id="upd-dot" class="upd-dot" :style="{ display: store.update.hasUpdate ? 'block' : 'none' }"></span>
+        </button>
+        <button v-if="distroRunning" id="btn-stop-distro" class="subtle icon-only"
+                :disabled="st.busy" :title="stopTitle" @click="actions.stopDistro()">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.3v4.5M5 4.2a5 5 0 1 0 6 0"/></svg>
         </button>
         <button class="subtle icon-only" title="Обновить статус WSL" @click="actions.refreshSystem()">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>

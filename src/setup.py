@@ -904,6 +904,133 @@ def _is_gui_noise(line: str) -> bool:
     return any(p in low for p in GUI_NOISE_PATTERNS)
 
 
+class WslgWinSpaceBridge:
+    """Починка Win+Space в окнах WSLg (RAIL_WINDOW): переводит Win+Space в прямой WM_INPUTLANGCHANGEREQUEST,
+    как Alt+Shift, чтобы раскладка в Claude Desktop / Brave менялась мгновенно без Alt+Tab."""
+
+    def __init__(self) -> None:
+        self._thread: threading.Thread | None = None
+        self._tid: int = 0
+        self._stop_evt = threading.Event()
+        self._cb_ref = None
+
+    def start(self) -> None:
+        if sys.platform != "win32" or self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name="wslg-winspace", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        if sys.platform == "win32" and self._tid:
+            try:
+                u32 = ctypes.windll.user32
+                u32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                u32.PostThreadMessageW(self._tid, 0x0012, 0, 0)  # WM_QUIT
+            except Exception:
+                pass
+
+    def _run(self) -> None:
+        try:
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+
+            class KBDLLHOOKSTRUCT(ctypes.Structure):
+                _fields_ = [
+                    ("vkCode", wintypes.DWORD),
+                    ("scanCode", wintypes.DWORD),
+                    ("flags", wintypes.DWORD),
+                    ("time", wintypes.DWORD),
+                    ("dwExtraInfo", ctypes.c_size_t),
+                ]
+
+            HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+            u32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+            u32.SetWindowsHookExW.restype = wintypes.HHOOK
+            u32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+            u32.CallNextHookEx.restype = ctypes.c_ssize_t
+            u32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+            u32.GetForegroundWindow.restype = wintypes.HWND
+            u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+            u32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+            u32.GetKeyboardLayout.restype = wintypes.HKL
+            u32.GetKeyboardLayoutList.argtypes = [ctypes.c_int, ctypes.POINTER(wintypes.HKL)]
+            u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            u32.GetAsyncKeyState.restype = ctypes.c_short
+            u32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+            u32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+            k32.GetCurrentThreadId.restype = wintypes.DWORD
+
+            self._tid = int(k32.GetCurrentThreadId())
+            cls_buf = ctypes.create_unicode_buffer(64)
+            swallow_space_up = False
+
+            def _cycle_rail_layout(hwnd: int, reverse: bool) -> None:
+                tid = u32.GetWindowThreadProcessId(hwnd, None)
+                cur = int(u32.GetKeyboardLayout(tid) or 0)
+                cnt = int(u32.GetKeyboardLayoutList(0, None) or 0)
+                if cnt < 2:
+                    return
+                arr = (wintypes.HKL * cnt)()
+                u32.GetKeyboardLayoutList(cnt, arr)
+                hkls = [int(x) for x in arr]
+                idx = -1
+                for i, h in enumerate(hkls):
+                    if h == cur:
+                        idx = i
+                        break
+                if idx < 0:
+                    cur_lo = cur & 0xFFFF
+                    for i, h in enumerate(hkls):
+                        if (h & 0xFFFF) == cur_lo:
+                            idx = i
+                            break
+                step = -1 if reverse else 1
+                nxt = hkls[(idx + step) % len(hkls)] if idx >= 0 else hkls[0]
+                u32.PostMessageW(hwnd, 0x0050, 0, nxt)  # WM_INPUTLANGCHANGEREQUEST
+
+            def _hook(nCode: int, wParam: int, lParam: int) -> int:
+                nonlocal swallow_space_up
+                if nCode >= 0 and lParam:
+                    kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                    if not (kb.flags & 0x10) and kb.vkCode == 0x20:  # VK_SPACE, not injected
+                        if wParam in (0x0100, 0x0104):  # WM_KEYDOWN / WM_SYSKEYDOWN
+                            win_down = bool((u32.GetAsyncKeyState(0x5B) & 0x8000) or (u32.GetAsyncKeyState(0x5C) & 0x8000))
+                            if win_down and not (u32.GetAsyncKeyState(0x11) & 0x8000) and not (u32.GetAsyncKeyState(0x12) & 0x8000):
+                                hwnd = u32.GetForegroundWindow()
+                                if hwnd and u32.GetClassNameW(hwnd, cls_buf, 64) and cls_buf.value == "RAIL_WINDOW":
+                                    rev = bool(u32.GetAsyncKeyState(0x10) & 0x8000)
+                                    _cycle_rail_layout(hwnd, rev)
+                                    # Маскируем одиночное отпускание Win (как AutoHotkey #MenuMaskKey), чтобы не открывалось меню Пуск
+                                    u32.keybd_event(0xE8, 0, 0, 0)
+                                    u32.keybd_event(0xE8, 0, 0x0002, 0)
+                                    swallow_space_up = True
+                                    return 1
+                        elif wParam in (0x0101, 0x0105) and swallow_space_up:  # WM_KEYUP / WM_SYSKEYUP
+                            swallow_space_up = False
+                            return 1
+                return int(u32.CallNextHookEx(None, nCode, wParam, lParam))
+
+            cb = HOOKPROC(_hook)
+            self._cb_ref = cb
+            hhk = u32.SetWindowsHookExW(13, cb, None, 0)  # WH_KEYBOARD_LL
+            if not hhk:
+                return
+            try:
+                msg = wintypes.MSG()
+                while not self._stop_evt.is_set():
+                    res = u32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                    if res <= 0:
+                        break
+            finally:
+                u32.UnhookWindowsHookEx(hhk)
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # Обновление приложения с GitHub (без перекачки ZIP и без потери .env)
 # ---------------------------------------------------------------------------
@@ -986,6 +1113,7 @@ class GuardBackend:
         self._cfg: dict[str, str] = load_env(ENV_FILE)
         self._window: webview.Window | None = None
         self._tray: pystray.Icon | None = None
+        self._kbd_bridge: WslgWinSpaceBridge | None = None
         self._busy: bool = False
         self._quitting: bool = False
         self._sys_info: dict = {
@@ -1731,6 +1859,8 @@ class GuardBackend:
             return "В Brave EN-US открыт cleanip.io — проверьте чистоту IP, WebRTC, отпечаток и таймзону перед работой с Claude."
         if kind == "files":
             return "Проводник (pcmanfm) запущен внутри изолированного claude-vpn."
+        if kind == "stop":
+            return f"Среда {self._cfg['WSL_DISTRO']} остановлена — окна WSL закрыты, оперативная память освобождена."
         return "Операция успешно завершена."
 
     def _wsl_bash_cmd(self, bash_cmd: str) -> list[str]:
@@ -2146,6 +2276,18 @@ class GuardBackend:
             pre_sync=files,
         )
 
+    def stop_distro(self) -> None:
+        self._cfg = load_env(ENV_FILE)
+        distro = self._cfg["WSL_DISTRO"]
+        self._last_trace = None
+        self._last_geo = None
+        self._run_bg(
+            f"Остановка {distro}",
+            ["wsl", "--terminate", distro],
+            kind="stop",
+            refresh_after=True,
+        )
+
     def make_shortcuts(self, also_desktop: bool) -> None:
         ps = get_powershell_exe()
         cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SRC_DIR / "create-shortcuts.ps1")]
@@ -2198,6 +2340,11 @@ class GuardBackend:
 
     def quit_app(self) -> None:
         self._quitting = True
+        if self._kbd_bridge:
+            try:
+                self._kbd_bridge.stop()
+            except Exception:
+                pass
         if self._tray:
             try:
                 self._tray.stop()
@@ -2228,8 +2375,10 @@ def build_tray_icon(backend: GuardBackend) -> pystray.Icon:
         pystray.MenuItem("Claude Desktop", lambda i, it: backend.run_desktop()),
         pystray.MenuItem("Brave EN-US", lambda i, it: backend.run_opera()),
         pystray.MenuItem("Чистота IP (CleanIP)", lambda i, it: backend.run_cleanip()),
-        pystray.MenuItem("Bash (claude-vpn)", lambda i, it: backend.run_bash()),
+        pystray.MenuItem("Проводник (pcmanfm)", lambda i, it: backend.run_files()),
+        pystray.MenuItem("Терминал (claude-vpn)", lambda i, it: backend.run_bash()),
         pystray.MenuItem("Проверить статус VPN", _on_status),
+        pystray.MenuItem("Остановить среду (WSL)", lambda i, it: backend.stop_distro()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Выход", lambda i, it: backend.quit_app()),
     )
@@ -2262,6 +2411,11 @@ def main() -> None:
             window.hide()
             return False
         backend._quitting = True
+        if backend._kbd_bridge:
+            try:
+                backend._kbd_bridge.stop()
+            except Exception:
+                pass
         if backend._tray:
             try:
                 backend._tray.stop()
@@ -2274,6 +2428,9 @@ def main() -> None:
     def on_started() -> None:
         time.sleep(0.25)
         apply_win32_window_style(APP_TITLE, ICON_ICO)
+        bridge = WslgWinSpaceBridge()
+        backend._kbd_bridge = bridge
+        bridge.start()
         tray = build_tray_icon(backend)
         backend._tray = tray
         threading.Thread(target=tray.run, daemon=True).start()

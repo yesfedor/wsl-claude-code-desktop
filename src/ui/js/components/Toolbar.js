@@ -11,6 +11,10 @@ WCG.components.Toolbar = {
     });
 
     const busyOrChecking = computed(() => !!st.busy || !!st.wsl_checking);
+    const distroRunning = computed(() => {
+      const distro = (st.cfg && st.cfg.WSL_DISTRO) || 'ubuntu-claude';
+      return !st.wsl_checking && (st.running_distros || []).includes(distro);
+    });
     const vpnReady = computed(() => !busyOrChecking.value && st.vpn_service === 'active');
     const vpnHasError = computed(() =>
       !st.wsl_checking && st.vpn_service !== 'active' &&
@@ -29,7 +33,7 @@ WCG.components.Toolbar = {
       fn();
     }
 
-    return { store, st, actions, visible, busyOrChecking, vpnReady, vpnHasError, blockedTip, pick };
+    return { store, st, actions, visible, busyOrChecking, distroRunning, vpnReady, vpnHasError, blockedTip, pick };
   },
   template: `
     <template v-if="visible">
@@ -117,6 +121,10 @@ WCG.components.Toolbar = {
         <button :disabled="busyOrChecking" @click="pick(() => actions.runStatus())">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 8h2.2l1.6-4 2.4 8 1.6-4h3.2"/></svg>
           Диагностика и лог VPN
+        </button>
+        <button :disabled="busyOrChecking || !distroRunning" @click="pick(() => actions.stopDistro())">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.3v4.5M5 4.2a5 5 0 1 0 6 0"/></svg>
+          Остановить среду (WSL)
         </button>
         <button id="btn-install" :disabled="st.busy" @click="pick(() => actions.runInstall())">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
